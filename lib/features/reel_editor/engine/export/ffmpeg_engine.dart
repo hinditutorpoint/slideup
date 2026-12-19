@@ -5,7 +5,9 @@ import '../../models/reel_project.dart';
 /// Centralized FFmpeg engine md:1100 — single source, no scatter
 /// Performance: streaming file-based, no 4K load; crash: validates paths/durations; RenderFlex-free N/A
 class FfmpegEngine {
-  static String _escPath(String p) => p.replaceAll("'", r"'\''");
+  // List<String> args are passed directly to FFmpeg (no shell), so do not
+  // apply POSIX single-quote escaping to filesystem paths.
+  static String _escPath(String p) => p;
   static String _escText(String t) => t.replaceAll("'", r"\'").replaceAll(":", r'\:').replaceAll("%", r'\%');
 
   /// Build export command for [project] -> [outputPath]
@@ -57,7 +59,7 @@ class FfmpegEngine {
       if (v.flipV) { filters.add('vflip'); }
       filters.add('scale=$outW:$outH:flags=fast_bilinear');
       final tmp = '[v$i]';
-      filterParts.add('$label ${filters.join(",")} $tmp');
+      filterParts.add('$label${filters.join(",")}$tmp');
       label = tmp;
       videoLabels.add(label);
 
@@ -77,17 +79,17 @@ class FfmpegEngine {
         final next = videoLabels[i];
         final out = i == videoLabels.length - 1 ? concatLabel : '[x$i]';
         final type = _xfadeType(tr.type);
-        filterParts.add('$cur$next xfade=transition=$type:duration=$durSec:offset=$offSec $out');
+        filterParts.add('$cur${next}xfade=transition=$type:duration=$durSec:offset=$offSec$out');
         cur = out;
         offset += project.videoTracks[i].trimmedDuration - Duration(milliseconds: durMs);
       }
     } else {
       // simple concat
       if (videoLabels.length == 1) {
-        filterParts.add('${videoLabels[0]} null $concatLabel');
+        filterParts.add('${videoLabels[0]}null$concatLabel');
       } else {
         final ins = videoLabels.join('');
-        filterParts.add('$ins concat=n=${videoLabels.length}:v=1:a=0 $concatLabel');
+        filterParts.add('${ins}concat=n=${videoLabels.length}:v=1:a=0$concatLabel');
       }
     }
 
@@ -99,7 +101,7 @@ class FfmpegEngine {
       // map intensity to blend — simple eq saturation scaling
       final eq = 'eq=saturation=${(1 + (intensity - 0.5) * 0.5).clamp(0.5, 1.5)}';
       final out = '[vfx]';
-      filterParts.add('$videoOut $eq $out');
+      filterParts.add('$videoOut$eq$out');
       videoOut = out;
     }
 
@@ -113,7 +115,7 @@ class FfmpegEngine {
       final start = NumericGuard.sanitizeDouble(t.startTime.inMilliseconds / 1000, 0, 86400, 0);
       final end = NumericGuard.sanitizeDouble(t.endTime.inMilliseconds / 1000, start, 86400, start + 1);
       final out = '[vt${t.id}]';
-      filterParts.add("$videoOut drawtext=text='$esc':fontcolor=white:fontsize=$fs:x=$x-text_w/2:y=$y-text_h/2:enable='between(t,$start,$end)' $out");
+      filterParts.add("${videoOut}drawtext=text='$esc':fontcolor=white:fontsize=$fs:x=$x-text_w/2:y=$y-text_h/2:enable='between(t,$start,$end)'$out");
       videoOut = out;
     }
 
@@ -126,19 +128,45 @@ class FfmpegEngine {
       final start = NumericGuard.sanitizeDouble(sh.startTime.inMilliseconds/1000,0,86400,0);
       final end = NumericGuard.sanitizeDouble(sh.endTime.inMilliseconds/1000,start,86400,start+1);
       final out = '[vs${sh.id}]';
-      filterParts.add("$videoOut drawbox=x=$cx-${sz~/2}:y=$cy-${sz~/2}:w=$sz:h=$sz:color=$col:t=fill:enable='between(t,$start,$end)' $out");
+      filterParts.add("${videoOut}drawbox=x=$cx-${sz~/2}:y=$cy-${sz~/2}:w=$sz:h=$sz:color=$col:t=fill:enable='between(t,$start,$end)'$out");
       videoOut = out;
     }
 
-    // audio mixing via amix — skip if no audio tracks
-    final hasAudio = project.audioTracks.isNotEmpty || project.videoTracks.any((v) => !v.mute);
+    // audio inputs (multi-track support)
+    final audioInputsStart = project.videoTracks.length;
+    final activeAudioTracks = project.audioTracks
+        .where((a) => !a.mute && a.sourcePath.isNotEmpty)
+        .toList();
+    for (final a in activeAudioTracks) {
+      inputs.addAll(['-i', _escPath(a.sourcePath)]);
+    }
+
+    // audio mixing via amix when multiple audio tracks exist
+    final videoHasAudio = project.videoTracks.any((v) => !v.mute);
+    final hasAudio = activeAudioTracks.isNotEmpty || videoHasAudio;
+    String? mixedAudioLabel;
+    final audioLabels = <String>[
+      if (videoHasAudio) '[0:a]',
+      for (int i = 0; i < activeAudioTracks.length; i++)
+        '[${audioInputsStart + i}:a]',
+    ];
+    if (audioLabels.length >= 2) {
+      mixedAudioLabel = '[aout]';
+      filterParts.add(
+        '${audioLabels.join('')}amix=inputs=${audioLabels.length}:duration=longest:dropout_transition=2$mixedAudioLabel',
+      );
+    }
+
     final filterComplex = filterParts.join(';');
 
     final cmd = <String>[
       ...inputs,
       if (filterComplex.isNotEmpty) ...['-filter_complex', filterComplex],
       '-map', videoOut,
-      if (hasAudio) ..._audioMaps(project),
+      if (mixedAudioLabel != null)
+        ...['-map', mixedAudioLabel]
+      else if (hasAudio)
+        ..._audioMaps(project, activeAudioTracks.length, videoHasAudio),
       '-r', '$fps',
       '-s', '${outW}x$outH',
       '-c:v', preset.vCodec,
@@ -152,10 +180,16 @@ class FfmpegEngine {
     return cmd;
   }
 
-  List<String> _audioMaps(ReelProject p) {
-    // minimal: map first audio or video audio; full amix when multiple
-    if (p.audioTracks.isEmpty) return ['-map', '0:a?'];
-    return ['-map', '0:a?', '-map', '${p.videoTracks.length}:a?'];
+  List<String> _audioMaps(
+    ReelProject p,
+    int activeAudioCount,
+    bool videoHasAudio,
+  ) {
+    if (activeAudioCount == 0 && videoHasAudio) return ['-map', '0:a?'];
+    if (activeAudioCount > 0 && !videoHasAudio) {
+      return ['-map', '${p.videoTracks.length}:a?'];
+    }
+    return ['-map', '0:a?'];
   }
 
   String _xfadeType(String t) {

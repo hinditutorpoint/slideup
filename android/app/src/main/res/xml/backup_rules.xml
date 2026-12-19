@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Backup exclusion rules for Android 11 and below (API 24-30). -->
+<full-backup-content>
+    <!-- Exclude sensitive Vault keys, encrypted preferences, and SAF URI grants -->
+    <exclude domain="sharedpref" path="FlutterSecureStorage.xml" />
+    <exclude domain="sharedpref" path="saf_trees.xml" />
+    <!-- Exclude local databases that may contain browsing/IPTV/vault metadata -->
+    <exclude domain="database" path="." />
+    <!-- Exclude internal app files and temporary decrypted caches -->
+    <exclude domain="file" path="vault/" />
+    <exclude domain="file" path="shared_intents/" />
+    <exclude domain="file" path="storyboards/" />
+    <exclude domain="file" path="protected_cache/" />
+</full-backup-content>

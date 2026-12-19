@@ -2,9 +2,6 @@ name: SlideUp Release Pipeline
 
 on:
   push:
-    branches:
-      - main
-      - master
     tags:
       - 'v*'
   workflow_dispatch:
@@ -145,9 +142,9 @@ jobs:
           KEY_ALIAS: ${{ secrets.MY_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.MY_KEY_PASSWORD }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "::warning::ANDROID_KEYSTORE_BASE64 not set - falling back to a throwaway CI keystore (not for Play Store)."
-            exit 0
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing required signing secrets (ANDROID_KEYSTORE_BASE64, MY_STORE_PASSWORD, MY_KEY_ALIAS, MY_KEY_PASSWORD). Refusing to build an unsigned or throwaway-signed release."
+            exit 1
           fi
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/upload-keystore.jks
           cat > android/key.properties <<EOF
@@ -162,6 +159,18 @@ jobs:
 
       - name: Build Compact Split-per-ABI APKs
         run: flutter build apk --release --split-per-abi --android-skip-build-dependency-validation
+
+      - name: Verify APK Signatures
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          for apk in build/app/outputs/flutter-apk/*.apk; do
+            echo "Verifying $apk ..."
+            "$APKSIGNER" verify --verbose --print-certs "$apk"
+          done
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4

@@ -1,5 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true">
+    <!--
+        Enforce HTTPS by default across all app network traffic.
+        User-provided legacy HTTP IPTV playlists/streams that do not support HTTPS
+        will require HTTPS URLs or explicit migration. If HTTP IPTV playback is
+        essential for a specific deployment, configure narrowly scoped exceptions
+        and disclose cleartext transport in the Privacy Policy.
+    -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
     </base-config>
 </network-security-config>

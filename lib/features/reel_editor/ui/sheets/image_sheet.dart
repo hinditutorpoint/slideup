@@ -12,7 +12,10 @@ import '../../providers/timeline_provider.dart';
 
 /// Image picker for reel — local gallery | camera | Pixabay download — zero overflow md:94
 class ReelImageSheet extends ConsumerStatefulWidget {
-  const ReelImageSheet({super.key});
+  /// When set, picking an image replaces this existing overlay instead of
+  /// adding a new one — used by the Properties panel "Replace" action.
+  final String? replaceId;
+  const ReelImageSheet({super.key, this.replaceId});
   @override ConsumerState<ReelImageSheet> createState()=> _S();
 }
 class _S extends ConsumerState<ReelImageSheet> with SingleTickerProviderStateMixin {
@@ -69,7 +72,8 @@ class _S extends ConsumerState<ReelImageSheet> with SingleTickerProviderStateMix
       final x = await _picker.pickImage(source: src, imageQuality: 92);
       if(x==null) return;
       final path = await ref.read(reelImageProvider.notifier).validateLocal(x.path);
-      _addOverlay(path!);
+      if (path == null) return;
+      _addOverlay(path);
     } on PermissionException catch (e) {
       if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(e.message)));
     } catch(e){
@@ -78,11 +82,25 @@ class _S extends ConsumerState<ReelImageSheet> with SingleTickerProviderStateMix
     }
   }
   void _addOverlay(String path){
+    final notifier = ref.read(overlayProvider.notifier);
+    final replaceId = widget.replaceId;
+    if (replaceId != null) {
+      notifier.replaceOverlay(replaceId, path);
+      if (mounted) {
+        Navigator.pop(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Image replaced')),
+        );
+      }
+      return;
+    }
     final now = ref.read(reelTimelineProvider).currentPosition;
     final id = DateTime.now().millisecondsSinceEpoch.toString();
-    ref.read(overlayProvider.notifier).addOverlay(ReelOverlayTrack(id: id, imagePath: path, startTime: now, endTime: now+const Duration(seconds:3)));
-    if(mounted) Navigator.pop(context);
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Image added to timeline')));
+    notifier.addOverlay(ReelOverlayTrack(id: id, imagePath: path, startTime: now, endTime: now+const Duration(seconds:3)));
+    if(mounted) {
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Image added to timeline')));
+    }
   }
   @override Widget build(BuildContext context){
     final state = ref.watch(reelImageProvider);
@@ -100,7 +118,19 @@ class _S extends ConsumerState<ReelImageSheet> with SingleTickerProviderStateMix
           if(state.localDownloaded.isEmpty) Padding(padding: const EdgeInsets.all(24), child: Text('No downloaded images', style: Theme.of(context).textTheme.bodySmall)),
           LayoutBuilder(builder:(c, bc){
             final w = (bc.maxWidth-24)/3;
-            return Wrap(spacing:8, runSpacing:8, children:[for(final img in state.localDownloaded) GestureDetector(onTap: ()=> _addOverlay(img.localPath??img.fullUrl), child: ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.file(File(img.localPath!), width:w, height:w, fit:BoxFit.cover, errorBuilder:(a,b,c)=>Container(width:w,height:w,color:Colors.white10, child: const Icon(Icons.broken_image)))))]);})
+            return Wrap(spacing:8, runSpacing:8, children:[for(final img in state.localDownloaded) () {
+              final local = img.localPath;
+              final valid = local != null && local.isNotEmpty;
+              return GestureDetector(
+                onTap: valid ? () => _addOverlay(local) : null,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: valid
+                      ? Image.file(File(local), width:w, height:w, fit:BoxFit.cover, errorBuilder:(a,b,c)=>Container(width:w,height:w,color:Colors.white10, child: const Icon(Icons.broken_image)))
+                      : Container(width:w, height:w, color: Colors.white10, child: const Icon(Icons.broken_image)),
+                ),
+              );
+            }() ]);})
         ])),
         // Camera quick
         Center(child: Column(mainAxisSize:MainAxisSize.min, children:[

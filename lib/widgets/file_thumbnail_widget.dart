@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as path;
 import '../models/media_file.dart';
 import '../services/thumbnail_service.dart';
+import 'hlv_image.dart';
 
 class FileThumbnailWidget extends StatefulWidget {
   final MediaFile mediaFile;
@@ -177,8 +178,8 @@ class _FileThumbnailWidgetState extends State<FileThumbnailWidget> {
 
     // For images, show the actual image
     if (widget.mediaFile.type == MediaType.image) {
-      return Image.file(
-        File(_thumbnailPath!),
+      return HlvImage(
+        filePath: _thumbnailPath!,
         fit: widget.fit,
         errorBuilder: (context, error, stackTrace) {
           return Center(child: _buildDefaultIcon());
@@ -190,8 +191,8 @@ class _FileThumbnailWidgetState extends State<FileThumbnailWidget> {
     return Stack(
       children: [
         Positioned.fill(
-          child: Image.file(
-            File(_thumbnailPath!),
+          child: HlvImage(
+            filePath: _thumbnailPath!,
             fit: widget.fit,
             errorBuilder: (context, error, stackTrace) {
               return Center(child: _buildDefaultIcon());

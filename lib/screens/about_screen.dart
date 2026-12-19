@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import '../features/private_browser/private_browser_screen.dart';
 import '../../../../core/constants/legal_content.dart';
@@ -45,11 +46,20 @@ class AboutScreen extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  'Version 1.0.0',
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodyMedium?.copyWith(color: colorScheme.outline),
+                FutureBuilder<PackageInfo>(
+                  future: PackageInfo.fromPlatform(),
+                  builder: (context, snapshot) {
+                    final info = snapshot.data;
+                    final label = info != null
+                        ? 'Version ${info.version} (${info.buildNumber})'
+                        : 'Version';
+                    return Text(
+                      label,
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodyMedium?.copyWith(color: colorScheme.outline),
+                    );
+                  },
                 ),
               ],
             ),

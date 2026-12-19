@@ -23,13 +23,17 @@ class AutosaveController with WidgetsBindingObserver {
   void schedule(ReelProject p) {
     _pending = p;
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 800), () async {
-      final proj = _pending;
-      if (proj == null) return;
-      try {
-        await repo.autosave(proj);
-      } catch (_) {}
+    _debounce = Timer(const Duration(milliseconds: 800), () {
+      _savePending();
     });
+  }
+
+  /// Never let a storage failure escape into the root zone: autosave is
+  /// best-effort and must never crash the app when a box is closing or full.
+  void _savePending() {
+    final proj = _pending;
+    if (proj == null) return;
+    repo.autosave(proj).catchError((Object _) {});
   }
 
   // creative: flush on lifecycle pause — crash recovery md:540
@@ -37,11 +41,18 @@ class AutosaveController with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused && _pending != null) {
       _debounce?.cancel();
-      repo.autosave(_pending!);
+      _savePending();
     }
   }
 
-  Future<void> flush() async { _debounce?.cancel(); if (_pending!=null) await repo.autosave(_pending!); }
+  Future<void> flush() async {
+    _debounce?.cancel();
+    final proj = _pending;
+    if (proj == null) return;
+    try {
+      await repo.autosave(proj);
+    } catch (_) {}
+  }
 
   void dispose() { _debounce?.cancel(); WidgetsBinding.instance.removeObserver(this); }
 }

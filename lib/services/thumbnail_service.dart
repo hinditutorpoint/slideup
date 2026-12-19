@@ -1,7 +1,7 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
@@ -9,13 +9,18 @@ import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'package:crypto/crypto.dart';
 import 'dart:convert';
+import 'protected_cache_service.dart';
+import '../widgets/hlv_image.dart';
 
 class ThumbnailService {
   static final ThumbnailService instance = ThumbnailService._();
   ThumbnailService._();
 
   late Directory _thumbnailDir;
+  late Directory _protectedDir;
+  late Directory _renderCacheDir;
   bool _isInitialized = false;
+  Future<int>? _migrationFuture;
 
   // Cache for thumbnails to avoid regenerating
   final Map<String, String> _thumbnailCache = {};
@@ -23,15 +28,156 @@ class ThumbnailService {
   Future<void> initialize() async {
     if (_isInitialized) return;
 
-    final tempDir = await getExternalStorageDirectory();
-    _thumbnailDir = Directory(path.join(tempDir!.path, 'thumbnails'));
+    final extDir = await getExternalStorageDirectory();
+    _thumbnailDir = Directory(
+      extDir != null
+          ? path.join(extDir.path, 'thumbnails')
+          : path.join((await getApplicationSupportDirectory()).path, 'thumbnails_legacy'),
+    );
+
+    final supportDir = await getApplicationSupportDirectory();
+    _protectedDir = Directory(
+      path.join(supportDir.path, 'protected_cache', 'thumbnails'),
+    );
+    final tempDir = await getTemporaryDirectory();
+    _renderCacheDir = Directory(path.join(tempDir.path, 'hlv_render'));
 
     if (!await _thumbnailDir.exists()) {
       await _thumbnailDir.create(recursive: true);
     }
+    if (!await _protectedDir.exists()) {
+      await _protectedDir.create(recursive: true);
+    }
+    if (!await _renderCacheDir.exists()) {
+      await _renderCacheDir.create(recursive: true);
+    } else {
+      // Wipe any leftover temporary plaintext render copies from older builds.
+      try {
+        await for (final entity in _renderCacheDir.list(followLinks: false)) {
+          await entity.delete(recursive: true);
+        }
+      } catch (_) {}
+    }
 
     _isInitialized = true;
-    debugPrint('📸 Thumbnail service initialized: ${_thumbnailDir.path}');
+    debugPrint('📸 Protected thumbnail cache initialized: ${_protectedDir.path}');
+
+    // Automatically detect and convert existing legacy plaintext thumbnails to .hlv.
+    _migrationFuture ??= migrateLegacyThumbnailsToHlv();
+  }
+
+  String _hashKey(String filePath) => md5.convert(utf8.encode(filePath)).toString();
+
+  File _hlvFileForKey(String key) => File(path.join(_protectedDir.path, '$key.hlv'));
+
+  /// Scans the legacy plaintext `thumbnails/` directory, encrypts each
+  /// `.jpg`/`.jpeg`/`.png` file into `.hlv` inside app-private storage, and
+  /// removes the old plaintext file only after the encrypted write succeeds.
+  Future<int> migrateLegacyThumbnailsToHlv() async {
+    int migrated = 0;
+    try {
+      if (!await _thumbnailDir.exists()) return 0;
+      await for (final entity in _thumbnailDir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final ext = path.extension(entity.path).toLowerCase();
+        if (ext != '.jpg' && ext != '.jpeg' && ext != '.png') continue;
+
+        final key = path.basenameWithoutExtension(entity.path);
+        final hlvFile = _hlvFileForKey(key);
+        try {
+          if (!await hlvFile.exists()) {
+            final bytes = await entity.readAsBytes();
+            if (bytes.isEmpty) continue;
+            await ProtectedCacheService.instance.writeFile(
+              file: hlvFile,
+              plaintext: bytes,
+              kind: 'cover',
+              mediaId: key,
+              index: 0,
+            );
+          }
+          if (await hlvFile.exists()) {
+            await entity.delete();
+            migrated++;
+          }
+        } catch (e) {
+          debugPrint('⚠️ Legacy thumbnail migration skipped for ${entity.path}: $e');
+        }
+      }
+      if (migrated > 0) {
+        debugPrint('🔐 Migrated $migrated legacy thumbnails to encrypted .hlv');
+      }
+    } catch (e) {
+      debugPrint('⚠️ Error scanning legacy thumbnails: $e');
+    }
+    return migrated;
+  }
+
+  Future<String?> _materializeRenderFile(
+    String key,
+    Uint8List bytes, {
+    String ext = 'jpg',
+  }) async {
+    // Pure .hlv mode: never write decrypted plaintext images to disk.
+    // Callers render .hlv paths directly in RAM via HlvImage.
+    return _hlvFileForKey(key).path;
+  }
+
+  Future<String?> _saveAndRenderProtected(
+    String key,
+    Uint8List bytes, {
+    String ext = 'png',
+    String kind = 'cover',
+    int index = 0,
+  }) async {
+    if (bytes.isEmpty) return null;
+    final hlvFile = _hlvFileForKey(key);
+    await ProtectedCacheService.instance.writeFile(
+      file: hlvFile,
+      plaintext: bytes,
+      kind: kind,
+      mediaId: key,
+      index: index,
+    );
+    return hlvFile.path;
+  }
+
+  Future<Uint8List?> _readOrMigrateProtectedBytes(String filePath) async {
+    final key = _hashKey(filePath);
+    final hlvFile = _hlvFileForKey(key);
+
+    // 1. Prefer existing encrypted .hlv container.
+    final decrypted = await ProtectedCacheService.instance.readFile(
+      file: hlvFile,
+      kind: 'cover',
+      mediaId: key,
+      index: 0,
+    );
+    if (decrypted != null && decrypted.isNotEmpty) {
+      return decrypted;
+    }
+
+    // 2. Fallback: detect and auto-convert legacy plaintext thumbnail if present.
+    for (final ext in const ['jpg', 'jpeg', 'png']) {
+      final legacyFile = File(_generateThumbnailPath(filePath, ext));
+      if (!await legacyFile.exists()) continue;
+      final bytes = await legacyFile.readAsBytes();
+      if (bytes.isEmpty) continue;
+      await ProtectedCacheService.instance.writeFile(
+        file: hlvFile,
+        plaintext: bytes,
+        kind: 'cover',
+        mediaId: key,
+        index: 0,
+      );
+      if (await hlvFile.exists()) {
+        try {
+          await legacyFile.delete();
+        } catch (_) {}
+      }
+      return bytes;
+    }
+    return null;
   }
 
   String _generateThumbnailPath(String filePath, String extension) {
@@ -54,9 +200,9 @@ class ThumbnailService {
     await initialize();
 
     try {
-      final thumbnailPath = _generateThumbnailPath(videoPath, 'jpg');
+      final key = _hashKey(videoPath);
 
-      // Check cache first
+      // Check in-memory render path cache first
       if (_thumbnailCache.containsKey(videoPath)) {
         final cachedPath = _thumbnailCache[videoPath]!;
         if (await File(cachedPath).exists()) {
@@ -64,15 +210,23 @@ class ThumbnailService {
         }
       }
 
-      // Check if thumbnail already exists
-      if (await File(thumbnailPath).exists()) {
-        _thumbnailCache[videoPath] = thumbnailPath;
-        return thumbnailPath;
+      // Check encrypted .hlv cache (or auto-migrate legacy plaintext thumbnail)
+      final existingBytes = await _readOrMigrateProtectedBytes(videoPath);
+      if (existingBytes != null) {
+        final renderPath = await _materializeRenderFile(key, existingBytes);
+        if (renderPath != null) {
+          _thumbnailCache[videoPath] = renderPath;
+          return renderPath;
+        }
       }
 
       debugPrint('🎬 Generating video thumbnail with FFmpeg for: $videoPath');
 
-      // FFmpeg command to extract thumbnail
+      // Stage FFmpeg output in temporary directory, then encrypt to .hlv immediately.
+      final stagedPath = path.join(
+        _renderCacheDir.path,
+        'stage_${key}_${DateTime.now().microsecondsSinceEpoch}.jpg',
+      );
       final ffmpegQuality = ((100 - quality) * 31 / 100).round().clamp(2, 31);
 
       final command =
@@ -81,31 +235,72 @@ class ThumbnailService {
           '-vframes 1 '
           '-vf "scale=$width:$height:force_original_aspect_ratio=decrease,pad=$width:$height:(ow-iw)/2:(oh-ih)/2:white" '
           '-q:v $ffmpegQuality '
-          '-y "$thumbnailPath"';
+          '-y "$stagedPath"';
 
       debugPrint('📹 FFmpeg command: ffmpeg $command');
 
       final session = await FFmpegKit.execute(command);
       final returnCode = await session.getReturnCode();
+      final stagedFile = File(stagedPath);
 
-      if (ReturnCode.isSuccess(returnCode)) {
-        if (await File(thumbnailPath).exists()) {
-          _thumbnailCache[videoPath] = thumbnailPath;
-          debugPrint('✅ Video thumbnail generated: $thumbnailPath');
-          return thumbnailPath;
+      if (ReturnCode.isSuccess(returnCode) && await stagedFile.exists()) {
+        final bytes = await stagedFile.readAsBytes();
+        try {
+          await stagedFile.delete();
+        } catch (_) {}
+        if (bytes.isNotEmpty) {
+          await ProtectedCacheService.instance.writeFile(
+            file: _hlvFileForKey(key),
+            plaintext: bytes,
+            kind: 'cover',
+            mediaId: key,
+            index: 0,
+          );
+          final renderPath = await _materializeRenderFile(key, bytes);
+          if (renderPath != null) {
+            _thumbnailCache[videoPath] = renderPath;
+            debugPrint('✅ Encrypted video thumbnail (.hlv) generated for: $videoPath');
+            return renderPath;
+          }
         }
       } else {
+        if (await stagedFile.exists()) {
+          try {
+            await stagedFile.delete();
+          } catch (_) {}
+        }
         final logs = await session.getAllLogsAsString();
         debugPrint('❌ FFmpeg failed with code: $returnCode');
         debugPrint('📋 FFmpeg logs: $logs');
 
         // Try alternative approach - thumbnail from first frame
-        return await _generateThumbnailFallback(
+        final fallbackPath = await _generateThumbnailFallback(
           videoPath,
-          thumbnailPath,
+          stagedPath,
           width,
           height,
         );
+        if (fallbackPath != null && await File(fallbackPath).exists()) {
+          final fbFile = File(fallbackPath);
+          final bytes = await fbFile.readAsBytes();
+          try {
+            await fbFile.delete();
+          } catch (_) {}
+          if (bytes.isNotEmpty) {
+            await ProtectedCacheService.instance.writeFile(
+              file: _hlvFileForKey(key),
+              plaintext: bytes,
+              kind: 'cover',
+              mediaId: key,
+              index: 0,
+            );
+            final renderPath = await _materializeRenderFile(key, bytes);
+            if (renderPath != null) {
+              _thumbnailCache[videoPath] = renderPath;
+              return renderPath;
+            }
+          }
+        }
       }
     } catch (e, stackTrace) {
       debugPrint('❌ Error generating video thumbnail: $e');
@@ -195,18 +390,21 @@ class ThumbnailService {
 
     try {
       final timeStr = _formatDuration(time);
-      final thumbnailPath = _generateThumbnailPath(
-        '${videoPath}_$timeStr',
-        'jpg',
-      );
-
-      // Check if thumbnail already exists
-      if (await File(thumbnailPath).exists()) {
-        return thumbnailPath;
+      final key = _hashKey('${videoPath}_$timeStr');
+      final hlvFile = _hlvFileForKey(key);
+      if (await hlvFile.exists()) {
+        return hlvFile.path;
       }
 
-      debugPrint('🎬 Generating thumbnail at $timeStr for: $videoPath');
+      debugPrint('🎬 Generating encrypted thumbnail (.hlv) at $timeStr for: $videoPath');
 
+      if (!await _renderCacheDir.exists()) {
+        await _renderCacheDir.create(recursive: true);
+      }
+      final stagedPath = path.join(
+        _renderCacheDir.path,
+        'stage_${key}_${DateTime.now().microsecondsSinceEpoch}.jpg',
+      );
       final ffmpegQuality = ((100 - quality) * 31 / 100).round().clamp(2, 31);
 
       final command =
@@ -215,15 +413,32 @@ class ThumbnailService {
           '-vframes 1 '
           '-vf "scale=$width:$height:force_original_aspect_ratio=decrease" '
           '-q:v $ffmpegQuality '
-          '-y "$thumbnailPath"';
+          '-y "$stagedPath"';
 
       final session = await FFmpegKit.execute(command);
       final returnCode = await session.getReturnCode();
+      final stagedFile = File(stagedPath);
 
-      if (ReturnCode.isSuccess(returnCode) &&
-          await File(thumbnailPath).exists()) {
-        debugPrint('✅ Thumbnail at $timeStr generated: $thumbnailPath');
-        return thumbnailPath;
+      if (ReturnCode.isSuccess(returnCode) && await stagedFile.exists()) {
+        final bytes = await stagedFile.readAsBytes();
+        try {
+          await stagedFile.delete();
+        } catch (_) {}
+        if (bytes.isNotEmpty) {
+          final hlvPath = await _saveAndRenderProtected(
+            key,
+            bytes,
+            ext: 'jpg',
+          );
+          if (hlvPath != null) {
+            debugPrint('✅ Encrypted thumbnail (.hlv) at $timeStr generated');
+            return hlvPath;
+          }
+        }
+      } else if (await stagedFile.exists()) {
+        try {
+          await stagedFile.delete();
+        } catch (_) {}
       }
     } catch (e) {
       debugPrint('❌ Error generating thumbnail at time: $e');
@@ -448,14 +663,42 @@ class ThumbnailService {
   // PDF THUMBNAIL METHODS
   // ============================================================
 
-  /// Generate PDF thumbnail using Syncfusion
+  static const MethodChannel _pdfChannel = MethodChannel(
+    'com.slideup.mediaplayer/pdf_thumbnail',
+  );
+
+  /// Renders a real PDF page thumbnail via native Android `PdfRenderer` on a
+  /// background thread, returning JPEG bytes (zero plaintext temp files).
+  Future<Uint8List?> _renderPdfPageNative(
+    String pdfPath, {
+    int pageIndex = 0,
+    int width = 256,
+    int height = 256,
+    int quality = 75,
+  }) async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _pdfChannel.invokeMethod<Uint8List>('renderPage', {
+        'path': pdfPath,
+        'pageIndex': pageIndex,
+        'width': width,
+        'height': height,
+        'quality': quality,
+      });
+    } catch (e) {
+      debugPrint('⚠️ Native PDF thumbnail failed: $e');
+      return null;
+    }
+  }
+
+  /// Generate PDF thumbnail using native Android PdfRenderer (JPEG q=75 -> .hlv)
   Future<String?> generatePdfThumbnail(String pdfPath) async {
     await initialize();
 
     try {
-      final thumbnailPath = _generateThumbnailPath(pdfPath, 'png');
+      final key = _hashKey(pdfPath);
 
-      // Check cache first
+      // Check in-memory render cache first
       if (_thumbnailCache.containsKey(pdfPath)) {
         final cachedPath = _thumbnailCache[pdfPath]!;
         if (await File(cachedPath).exists()) {
@@ -463,15 +706,45 @@ class ThumbnailService {
         }
       }
 
-      // Check if thumbnail already exists
-      if (await File(thumbnailPath).exists()) {
-        _thumbnailCache[pdfPath] = thumbnailPath;
-        return thumbnailPath;
+      // Check encrypted .hlv cache (or auto-migrate legacy plaintext thumbnail)
+      final existingBytes = await _readOrMigrateProtectedBytes(pdfPath);
+      if (existingBytes != null) {
+        final ext = existingBytes.length >= 2 &&
+                existingBytes[0] == 0xFF &&
+                existingBytes[1] == 0xD8
+            ? 'jpg'
+            : 'png';
+        final renderPath = await _materializeRenderFile(key, existingBytes, ext: ext);
+        if (renderPath != null) {
+          _thumbnailCache[pdfPath] = renderPath;
+          return renderPath;
+        }
       }
 
-      debugPrint('📄 Generating PDF thumbnail for: $pdfPath');
+      debugPrint('📄 Generating real PDF thumbnail (.hlv) for: $pdfPath');
 
-      // Load PDF document
+      // 1. Fast low-memory native Android PdfRenderer (returns JPEG q=75 bytes)
+      final nativeBytes = await _renderPdfPageNative(
+        pdfPath,
+        pageIndex: 0,
+        width: 256,
+        height: 256,
+        quality: 75,
+      );
+      if (nativeBytes != null && nativeBytes.isNotEmpty) {
+        final renderPath = await _saveAndRenderProtected(
+          key,
+          nativeBytes,
+          ext: 'jpg',
+        );
+        if (renderPath != null) {
+          _thumbnailCache[pdfPath] = renderPath;
+          debugPrint('✅ Native encrypted PDF thumbnail (.hlv) generated for: $pdfPath');
+          return renderPath;
+        }
+      }
+
+      // 2. Fallback placeholder if native rendering unavailable/failed
       final File pdfFile = File(pdfPath);
       final List<int> bytes = await pdfFile.readAsBytes();
       final PdfDocument document = PdfDocument(inputBytes: bytes);
@@ -481,33 +754,26 @@ class ThumbnailService {
         return null;
       }
 
-      // Get first page
       final PdfPage page = document.pages[0];
-
-      // Render page using canvas-based approach
       final imageBytes = await _renderPdfPageToImage(
         page,
         1,
         const Size(256, 256),
       );
+      document.dispose();
 
       if (imageBytes.isNotEmpty) {
-        // Save the image
-        await File(thumbnailPath).writeAsBytes(imageBytes);
-
-        // Cache the path
-        _thumbnailCache[pdfPath] = thumbnailPath;
-
-        debugPrint('✅ PDF thumbnail generated: $thumbnailPath');
-
-        // Dispose the document
-        document.dispose();
-
-        return thumbnailPath;
+        final renderPath = await _saveAndRenderProtected(
+          key,
+          Uint8List.fromList(imageBytes),
+          ext: 'png',
+        );
+        if (renderPath != null) {
+          _thumbnailCache[pdfPath] = renderPath;
+          return renderPath;
+        }
       }
 
-      // Dispose the document
-      document.dispose();
       return null;
     } catch (e) {
       debugPrint('❌ Error generating PDF thumbnail: $e');
@@ -610,20 +876,20 @@ class ThumbnailService {
         Size(width, height),
       );
 
-      // Save thumbnail
-      if (imageBytes.isNotEmpty) {
-        await File(thumbnailPath).writeAsBytes(imageBytes);
-
-        debugPrint('✅ Custom PDF thumbnail generated: $thumbnailPath');
-
-        // Dispose the document
-        document.dispose();
-
-        return thumbnailPath;
-      }
-
-      // Dispose the document
+      // Save encrypted thumbnail (.hlv)
       document.dispose();
+      if (imageBytes.isNotEmpty) {
+        final key = _hashKey('${pdfPath}_p${pageIndex}_${width}x$height');
+        final renderPath = await _saveAndRenderProtected(
+          key,
+          Uint8List.fromList(imageBytes),
+          ext: format,
+        );
+        if (renderPath != null) {
+          debugPrint('✅ Encrypted custom PDF thumbnail (.hlv) generated for: $pdfPath');
+          return renderPath;
+        }
+      }
       return null;
     } catch (e) {
       debugPrint('❌ Error generating custom PDF thumbnail: $e');
@@ -710,10 +976,16 @@ class ThumbnailService {
             Size(thumbnailWidth, thumbnailHeight),
           );
 
-          // Save thumbnail
+          // Save encrypted thumbnail (.hlv)
           if (imageBytes.isNotEmpty) {
-            await File(thumbnailPath).writeAsBytes(imageBytes);
-            thumbnails.add(thumbnailPath);
+            final pageKey = _hashKey('${pdfPath}_page_$i');
+            final renderPath = await _saveAndRenderProtected(
+              pageKey,
+              Uint8List.fromList(imageBytes),
+              ext: 'png',
+              index: i,
+            );
+            if (renderPath != null) thumbnails.add(renderPath);
           }
         } catch (e) {
           debugPrint('❌ Error generating thumbnail for page $i: $e');
@@ -802,20 +1074,20 @@ class ThumbnailService {
         Size(width, height),
       );
 
-      // Save thumbnail
-      if (imageBytes.isNotEmpty) {
-        await File(thumbnailPath).writeAsBytes(imageBytes);
-
-        debugPrint('✅ Protected PDF thumbnail generated: $thumbnailPath');
-
-        // Dispose resources
-        document.dispose();
-
-        return thumbnailPath;
-      }
-
-      // Dispose the document
+      // Save encrypted thumbnail (.hlv)
       document.dispose();
+      if (imageBytes.isNotEmpty) {
+        final key = _hashKey('${pdfPath}_p${pageIndex}_protected');
+        final renderPath = await _saveAndRenderProtected(
+          key,
+          Uint8List.fromList(imageBytes),
+          ext: 'png',
+        );
+        if (renderPath != null) {
+          debugPrint('✅ Encrypted protected PDF thumbnail (.hlv) generated for: $pdfPath');
+          return renderPath;
+        }
+      }
     } catch (e) {
       debugPrint('❌ Error generating protected PDF thumbnail: $e');
     }
@@ -835,7 +1107,7 @@ class ThumbnailService {
     await initialize();
 
     try {
-      final thumbnailPath = _generateThumbnailPath(imagePath, 'jpg');
+      final key = _hashKey(imagePath);
 
       // Check cache first
       if (_thumbnailCache.containsKey(imagePath)) {
@@ -845,29 +1117,55 @@ class ThumbnailService {
         }
       }
 
-      // Check if thumbnail already exists
-      if (await File(thumbnailPath).exists()) {
-        _thumbnailCache[imagePath] = thumbnailPath;
-        return thumbnailPath;
+      // Check encrypted .hlv cache
+      final hlvFile = _hlvFileForKey(key);
+      if (await hlvFile.exists()) {
+        _thumbnailCache[imagePath] = hlvFile.path;
+        return hlvFile.path;
       }
 
-      debugPrint('🖼️ Generating image thumbnail for: $imagePath');
+      debugPrint('🖼️ Generating encrypted image thumbnail (.hlv) for: $imagePath');
 
-      // Use FFmpeg to resize image
+      if (!await _renderCacheDir.exists()) {
+        await _renderCacheDir.create(recursive: true);
+      }
+      final stagedPath = path.join(
+        _renderCacheDir.path,
+        'stage_${key}_${DateTime.now().microsecondsSinceEpoch}.jpg',
+      );
+
+      // Use FFmpeg to resize image into temporary staging file
       final command =
           '-i "$imagePath" '
           '-vf "scale=$width:$height:force_original_aspect_ratio=decrease" '
           '-q:v 2 '
-          '-y "$thumbnailPath"';
+          '-y "$stagedPath"';
 
       final session = await FFmpegKit.execute(command);
       final returnCode = await session.getReturnCode();
+      final stagedFile = File(stagedPath);
 
-      if (ReturnCode.isSuccess(returnCode) &&
-          await File(thumbnailPath).exists()) {
-        _thumbnailCache[imagePath] = thumbnailPath;
-        debugPrint('✅ Image thumbnail generated: $thumbnailPath');
-        return thumbnailPath;
+      if (ReturnCode.isSuccess(returnCode) && await stagedFile.exists()) {
+        final bytes = await stagedFile.readAsBytes();
+        try {
+          await stagedFile.delete();
+        } catch (_) {}
+        if (bytes.isNotEmpty) {
+          final hlvPath = await _saveAndRenderProtected(
+            key,
+            bytes,
+            ext: 'jpg',
+          );
+          if (hlvPath != null) {
+            _thumbnailCache[imagePath] = hlvPath;
+            debugPrint('✅ Encrypted image thumbnail (.hlv) generated');
+            return hlvPath;
+          }
+        }
+      } else if (await stagedFile.exists()) {
+        try {
+          await stagedFile.delete();
+        } catch (_) {}
       }
 
       // Fallback to original if FFmpeg fails
@@ -928,33 +1226,39 @@ class ThumbnailService {
     _thumbnailCache.remove(filePath);
   }
 
-  /// Clear all cached thumbnails
+  /// Clear all cached thumbnails (encrypted .hlv, temp render files, and legacy)
   Future<void> clearCache() async {
     await initialize();
 
     try {
-      if (await _thumbnailDir.exists()) {
-        await _thumbnailDir.delete(recursive: true);
-        await _thumbnailDir.create();
+      for (final dir in [_protectedDir, _renderCacheDir, _thumbnailDir]) {
+        if (await dir.exists()) {
+          await dir.delete(recursive: true);
+        }
       }
+      await _protectedDir.create(recursive: true);
+      await _renderCacheDir.create(recursive: true);
       _thumbnailCache.clear();
+      HlvImage.clearMemoryCache();
       debugPrint('🧹 Thumbnail cache cleared');
     } catch (e) {
       debugPrint('❌ Error clearing thumbnail cache: $e');
     }
   }
 
-  /// Get cache size
+  /// Get cache size (encrypted .hlv storage)
   Future<int> getCacheSize() async {
     await initialize();
 
     int totalSize = 0;
     try {
-      if (await _thumbnailDir.exists()) {
-        await for (final entity in _thumbnailDir.list(recursive: true)) {
-          if (entity is File) {
-            final stat = await entity.stat();
-            totalSize += stat.size;
+      for (final dir in [_protectedDir, _thumbnailDir]) {
+        if (await dir.exists()) {
+          await for (final entity in dir.list(recursive: true)) {
+            if (entity is File) {
+              final stat = await entity.stat();
+              totalSize += stat.size;
+            }
           }
         }
       }
@@ -972,12 +1276,14 @@ class ThumbnailService {
     int totalSize = 0;
 
     try {
-      if (await _thumbnailDir.exists()) {
-        await for (final entity in _thumbnailDir.list(recursive: true)) {
-          if (entity is File) {
-            fileCount++;
-            final stat = await entity.stat();
-            totalSize += stat.size;
+      for (final dir in [_protectedDir, _thumbnailDir]) {
+        if (await dir.exists()) {
+          await for (final entity in dir.list(recursive: true)) {
+            if (entity is File) {
+              fileCount++;
+              final stat = await entity.stat();
+              totalSize += stat.size;
+            }
           }
         }
       }
@@ -988,7 +1294,7 @@ class ThumbnailService {
     return {
       'fileCount': fileCount,
       'totalSize': totalSize,
-      'cachePath': _thumbnailDir.path,
+      'cachePath': _protectedDir.path,
       'memoryCache': _thumbnailCache.length,
     };
   }

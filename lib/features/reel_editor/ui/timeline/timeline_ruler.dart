@@ -5,7 +5,10 @@ class TimelineRuler extends StatelessWidget {
   @override Widget build(BuildContext context) {
     return LayoutBuilder(builder: (c, constraints) {
       final width = duration.inMilliseconds/1000*pixelsPerSecond;
-      return SingleChildScrollView(scrollDirection: Axis.horizontal, physics: const ClampingScrollPhysics(), child: SizedBox(width: width.clamp(constraints.maxWidth,double.infinity), height: 28, child: CustomPaint(painter: _RulerPainter(duration,pixelsPerSecond,Theme.of(context)), size: Size(width,28))));
+      // An unbounded width would make clamp() return infinity and blow up
+      // SizedBox/Size; fall back to the viewport width in that case.
+      final minWidth = constraints.hasBoundedWidth ? constraints.maxWidth : 0.0;
+      return SingleChildScrollView(scrollDirection: Axis.horizontal, physics: const ClampingScrollPhysics(), child: SizedBox(width: width.clamp(minWidth,double.infinity), height: 28, child: CustomPaint(painter: _RulerPainter(duration,pixelsPerSecond,Theme.of(context)), size: Size(width,28))));
     });
   }
 }

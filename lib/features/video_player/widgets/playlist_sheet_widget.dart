@@ -1,10 +1,10 @@
-import 'dart:io';
 import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../providers/media_provider.dart';
 import '../../../../services/thumbnail_service.dart';
+import '../../../../widgets/hlv_image.dart';
 import '../models/player_media.dart';
 import '../providers/video_player_provider.dart';
 
@@ -734,10 +734,9 @@ class _MediaThumbnailState extends State<_MediaThumbnail>
         );
       }
       return RepaintBoundary(
-        child: Image.file(
-          File(tp),
+        child: HlvImage(
+          filePath: tp,
           fit: BoxFit.cover,
-          gaplessPlayback: true,
           errorBuilder: (_, __, ___) => _placeholder(),
         ),
       );
@@ -751,10 +750,9 @@ class _MediaThumbnailState extends State<_MediaThumbnail>
           builder: (context, snap) {
             final p = snap.data;
             if (snap.connectionState == ConnectionState.done && p != null) {
-              return Image.file(
-                File(p),
+              return HlvImage(
+                filePath: p,
                 fit: BoxFit.cover,
-                gaplessPlayback: true,
                 errorBuilder: (_, __, ___) => _placeholder(),
               );
             }
@@ -763,10 +761,9 @@ class _MediaThumbnailState extends State<_MediaThumbnail>
               return _placeholder();
             }
             if (p != null) {
-              return Image.file(
-                File(p),
+              return HlvImage(
+                filePath: p,
                 fit: BoxFit.cover,
-                gaplessPlayback: true,
                 errorBuilder: (_, __, ___) => _placeholder(),
               );
             }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'dart:io';
 import '../models/media_file.dart';
 import '../services/thumbnail_service.dart';
+import 'hlv_image.dart';
 
 class MediaItemCard extends StatelessWidget {
   final MediaFile mediaFile;
@@ -250,8 +251,8 @@ class _PositionThumbnailState extends State<_PositionThumbnail> {
     if (path == null || !File(path).existsSync()) {
       return widget.fallback;
     }
-    return Image.file(
-      File(path),
+    return HlvImage(
+      filePath: path,
       fit: BoxFit.cover,
       errorBuilder: (context, error, stackTrace) => widget.fallback,
     );

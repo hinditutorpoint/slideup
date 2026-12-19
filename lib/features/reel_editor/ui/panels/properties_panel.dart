@@ -8,6 +8,8 @@ import '../../providers/overlay_provider.dart';
 import '../../providers/audio_provider.dart';
 import '../../providers/filter_provider.dart';
 import '../../core/validation/numeric_guard.dart';
+import '../sheets/text_sheet.dart';
+import '../sheets/image_sheet.dart';
 
 /// Root right-side properties panel — context-sensitive per object md:40
 /// Performance: watches only selection, not full project — avoids timeline rebuilds
@@ -185,10 +187,19 @@ class _TextProperties extends ConsumerWidget {
         Row(children: [const Expanded(child: Text('Text', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600))), IconButton(icon: const Icon(Icons.delete_outline, size: 16, color: Colors.white54), onPressed: () => ref.read(overlayProvider.notifier).deleteText(id), constraints: const BoxConstraints(minWidth: 28))]),
         const SizedBox(height: 6),
         Text(t.text, style: const TextStyle(color: Colors.white70, fontSize: 11), maxLines: 2, overflow: TextOverflow.ellipsis),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            _actionButton(Icons.edit, 'Replace text', () => showTextSheet(context, ref, existing: t)),
+          ],
+        ),
         const SizedBox(height: 8),
         _slider('Opacity', t.opacity, 0, 1, (v) => ref.read(overlayProvider.notifier).updateText(id, opacity: v)),
         _slider('Scale', t.scale, 0.1, 10, (v) => ref.read(overlayProvider.notifier).updateText(id, scale: v)),
         _slider('Rotation', t.rotation, -180, 180, (v) => ref.read(overlayProvider.notifier).updateText(id, rotation: v)),
+        _slider('Font size', t.fontSize, 10, 64, (v) => ref.read(overlayProvider.notifier).updateText(id, fontSize: v)),
+        _slider('X', t.x, 0, 1, (v) => ref.read(overlayProvider.notifier).updateText(id, x: v)),
+        _slider('Y', t.y, 0, 1, (v) => ref.read(overlayProvider.notifier).updateText(id, y: v)),
         const SizedBox(height: 8),
         Wrap(
           spacing: 6,
@@ -203,6 +214,17 @@ class _TextProperties extends ConsumerWidget {
       ],
     );
   }
+
+  Widget _actionButton(IconData icon, String label, VoidCallback onTap) => OutlinedButton.icon(
+        onPressed: onTap,
+        icon: Icon(icon, size: 14),
+        label: Text(label, style: const TextStyle(fontSize: 11)),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: Colors.white70,
+          side: const BorderSide(color: Colors.white24),
+          visualDensity: VisualDensity.compact,
+        ),
+      );
 
   Widget _slider(String label, double val, double min, double max, ValueChanged<double> onChanged) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -224,10 +246,50 @@ class _StickerProperties extends ConsumerWidget {
     if (s == null) return const Text('Sticker not found', style: TextStyle(color: Colors.white54, fontSize: 11));
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(children: [const Expanded(child: Text('Sticker', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600))), IconButton(icon: const Icon(Icons.delete_outline, size: 16, color: Colors.white54), onPressed: () => ref.read(overlayProvider.notifier).deleteSticker(id), constraints: const BoxConstraints(minWidth: 28))]),
+      const SizedBox(height: 6),
+      OutlinedButton.icon(
+        onPressed: () => _replaceSticker(context, ref, id),
+        icon: const Icon(Icons.swap_horiz, size: 14),
+        label: const Text('Replace sticker', style: TextStyle(fontSize: 11)),
+        style: OutlinedButton.styleFrom(foregroundColor: Colors.white70, side: const BorderSide(color: Colors.white24), visualDensity: VisualDensity.compact),
+      ),
       _stickerSlider('Scale', s.scale, 0.1, 10, (v) => ref.read(overlayProvider.notifier).updateSticker(id, scale: v)),
       _stickerSlider('Opacity', s.opacity, 0, 1, (v) => ref.read(overlayProvider.notifier).updateSticker(id, opacity: v)),
       _stickerSlider('Rotation', s.rotation, -180, 180, (v) => ref.read(overlayProvider.notifier).updateSticker(id, rotation: v)),
+      _stickerSlider('X', s.x, 0, 1, (v) => ref.read(overlayProvider.notifier).updateSticker(id, x: v)),
+      _stickerSlider('Y', s.y, 0, 1, (v) => ref.read(overlayProvider.notifier).updateSticker(id, y: v)),
     ]);
+  }
+
+  static const _assets = <String>[
+    'assets/stickers/heart.png', 'assets/stickers/star.png', 'assets/stickers/fire.png',
+    'assets/stickers/smile.png', 'assets/stickers/crown.png', 'assets/stickers/gem.png',
+    'assets/stickers/rocket.png', 'assets/stickers/music.png', 'assets/stickers/party.png',
+    'assets/stickers/rainbow.png', 'assets/stickers/trophy.png', 'assets/stickers/sparkles.png',
+  ];
+
+  Future<void> _replaceSticker(BuildContext context, WidgetRef ref, String id) async {
+    final asset = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Replace sticker'),
+        content: SizedBox(
+          width: 280,
+          height: 300,
+          child: GridView.count(
+            crossAxisCount: 4,
+            children: [
+              for (final a in _assets)
+                GestureDetector(
+                  onTap: () => Navigator.pop(c, a),
+                  child: Image.asset(a, fit: BoxFit.contain),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (asset != null) ref.read(overlayProvider.notifier).replaceSticker(id, asset);
   }
 
   Widget _stickerSlider(String l, double v, double min, double max, ValueChanged<double> c) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('$l ${v.toStringAsFixed(2)}', style: const TextStyle(color: Colors.white70, fontSize: 11)), Slider(value: v.clamp(min, max), min: min, max: max, onChanged: (x) => c(NumericGuard.sanitizeDouble(x, min, max, v)))]);
@@ -243,9 +305,23 @@ class _OverlayProperties extends ConsumerWidget {
     if (o == null) return const Text('Overlay not found', style: TextStyle(color: Colors.white54, fontSize: 11));
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(children: [const Expanded(child: Text('Overlay', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600))), IconButton(icon: const Icon(Icons.delete_outline, size: 16, color: Colors.white54), onPressed: () => ref.read(overlayProvider.notifier).deleteOverlay(id), constraints: const BoxConstraints(minWidth: 28))]),
+      const SizedBox(height: 6),
+      OutlinedButton.icon(
+        onPressed: () => showModalBottomSheet(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          builder: (_) => ReelImageSheet(replaceId: id),
+        ),
+        icon: const Icon(Icons.swap_horiz, size: 14),
+        label: const Text('Replace image', style: TextStyle(fontSize: 11)),
+        style: OutlinedButton.styleFrom(foregroundColor: Colors.white70, side: const BorderSide(color: Colors.white24), visualDensity: VisualDensity.compact),
+      ),
       _overlaySlider('Opacity', o.opacity, 0, 1, (v) => ref.read(overlayProvider.notifier).updateOverlay(id, opacity: v)),
       _overlaySlider('Scale', o.scale, 0.1, 10, (v) => ref.read(overlayProvider.notifier).updateOverlay(id, scale: v)),
       _overlaySlider('Rotation', o.rotation, -180, 180, (v) => ref.read(overlayProvider.notifier).updateOverlay(id, rotation: v)),
+      _overlaySlider('X', o.x, 0, 1, (v) => ref.read(overlayProvider.notifier).updateOverlay(id, x: v)),
+      _overlaySlider('Y', o.y, 0, 1, (v) => ref.read(overlayProvider.notifier).updateOverlay(id, y: v)),
     ]);
   }
 

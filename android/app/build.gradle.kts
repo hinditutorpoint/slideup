@@ -1,47 +1,13 @@
 import java.io.File
 import java.io.FileInputStream
 import java.util.Properties
+import org.gradle.api.GradleException
 
 plugins {
     id("com.android.application")
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
-}
-
-// Fallback keystore used ONLY when no release keystore credentials are
-// provided (e.g. CI runs without secrets). It is generated into the build
-// directory, is never committed, and simply lets `validateSigningRelease`
-// succeed so the APK/AAB can be produced. It is NOT a production key.
-val generatedKeystore = rootProject.layout.buildDirectory.file("slideup-release-keystore.jks")
-
-// Set to true when the release signing config falls back to the generated
-// keystore. Used to wire validateSigningRelease -> generateFallbackKeystore
-// in afterEvaluate, because that task is not registered yet when the
-// signingConfigs block configures.
-var useFallbackKeystore = false
-
-val generateFallbackKeystore = tasks.register("generateFallbackKeystore") {
-    val keystoreFile = generatedKeystore.get().asFile
-    outputs.file(keystoreFile)
-    onlyIf { !keystoreFile.exists() }
-    doLast {
-        keystoreFile.parentFile.mkdirs()
-        project.exec {
-            commandLine(
-                "keytool",
-                "-genkeypair", "-v",
-                "-keystore", keystoreFile.absolutePath,
-                "-storepass", "slideup-release",
-                "-keypass", "slideup-release",
-                "-alias", "slideup-release",
-                "-keyalg", "RSA",
-                "-keysize", "2048",
-                "-validity", "10000",
-                "-dname", "CN=SlideUp CI,O=SlideUp,C=US",
-            )
-        }
-    }
 }
 
 android {
@@ -110,22 +76,27 @@ android {
                 storePassword = sPassword
                 keyAlias = kAlias
                 keyPassword = if (!kPassword.isNullOrEmpty()) kPassword else sPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             } else {
-                // CI fallback: generate a throwaway keystore into the build dir
-                // instead of signing with the system debug config (which does
-                // not exist on fresh runners and breaks validateSigningRelease).
-                useFallbackKeystore = true
-                val fallback = generatedKeystore.get().asFile
-                storeFile = fallback
-                storePassword = "slideup-release"
-                keyAlias = "slideup-release"
-                keyPassword = "slideup-release"
+                val isReleaseTask = gradle.startParameter.taskNames.any {
+                    it.contains("Release", ignoreCase = true)
+                }
+                if (isReleaseTask) {
+                    throw GradleException(
+                        "Release signing credentials are missing. Provide android/key.properties " +
+                            "(or MY_KEYSTORE, MY_STORE_PASSWORD, MY_KEY_ALIAS, MY_KEY_PASSWORD). " +
+                            "Refusing to fall back to a throwaway keystore."
+                    )
+                }
             }
         }
     }
 
     lint {
-        checkReleaseBuilds = false
+        // Re-enabled to surface API 36 / ColorOS / security issues in release builds.
+        checkReleaseBuilds = true
         abortOnError = false
     }
 
@@ -155,12 +126,4 @@ android {
 
 flutter {
     source = "../.."
-}
-
-afterEvaluate {
-    if (useFallbackKeystore) {
-        tasks.named("validateSigningRelease").configure {
-            dependsOn(generateFallbackKeystore)
-        }
-    }
 }

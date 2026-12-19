@@ -221,6 +221,48 @@ class ReelVideoTrack {
 
   bool get hasCrop => cropLeft != 0 || cropTop != 0 || cropRight != 1 || cropBottom != 1;
 
+  ReelVideoTrack copyWith({
+    String? id,
+    String? sourcePath,
+    Duration? sourceDuration,
+    Duration? startTime,
+    Duration? trimStart,
+    Duration? trimEnd,
+    double? speed,
+    double? volume,
+    double? rotation,
+    bool? flipH,
+    bool? flipV,
+    bool? mute,
+    String? filterId,
+    bool clearFilterId = false,
+    String? transitionId,
+    bool clearTransitionId = false,
+    double? cropLeft,
+    double? cropTop,
+    double? cropRight,
+    double? cropBottom,
+  }) => ReelVideoTrack(
+    id: id ?? this.id,
+    sourcePath: sourcePath ?? this.sourcePath,
+    sourceDuration: sourceDuration ?? this.sourceDuration,
+    startTime: startTime ?? this.startTime,
+    trimStart: trimStart ?? this.trimStart,
+    trimEnd: trimEnd ?? this.trimEnd,
+    speed: speed ?? this.speed,
+    volume: volume ?? this.volume,
+    rotation: rotation ?? this.rotation,
+    flipH: flipH ?? this.flipH,
+    flipV: flipV ?? this.flipV,
+    mute: mute ?? this.mute,
+    filterId: clearFilterId ? null : filterId ?? this.filterId,
+    transitionId: clearTransitionId ? null : transitionId ?? this.transitionId,
+    cropLeft: cropLeft ?? this.cropLeft,
+    cropTop: cropTop ?? this.cropTop,
+    cropRight: cropRight ?? this.cropRight,
+    cropBottom: cropBottom ?? this.cropBottom,
+  );
+
   Duration get trimmedDuration {
     final d = trimEnd - trimStart;
     if (d.isNegative) return Duration.zero;
@@ -304,6 +346,13 @@ class ReelOverlayTrack {
   final double opacity;
   final int zIndex;
   const ReelOverlayTrack({required this.id, required this.imagePath, required this.startTime, required this.endTime, this.x = 0.5, this.y = 0.5, this.scale = 1, this.rotation = 0, this.opacity = 1, this.zIndex = 0});
+  ReelOverlayTrack copyWith({String? id, String? imagePath, Duration? startTime, Duration? endTime, double? x, double? y, double? scale, double? rotation, double? opacity, int? zIndex}) => ReelOverlayTrack(
+    id: id ?? this.id, imagePath: imagePath ?? this.imagePath,
+    startTime: startTime ?? this.startTime, endTime: endTime ?? this.endTime,
+    x: x ?? this.x, y: y ?? this.y, scale: scale ?? this.scale,
+    rotation: rotation ?? this.rotation, opacity: opacity ?? this.opacity,
+    zIndex: zIndex ?? this.zIndex,
+  );
   Map<String, dynamic> toJson() => {'id': id, 'imagePath': imagePath, 'startTime': startTime.inMilliseconds, 'endTime': endTime.inMilliseconds, 'x': x, 'y': y, 'scale': scale, 'rotation': rotation, 'opacity': opacity, 'zIndex': zIndex};
   factory ReelOverlayTrack.fromJson(Map<String, dynamic>? j) => ReelOverlayTrack(id: j!.safeGet<String>('id', '')!, imagePath: j.safeGet<String>('imagePath', '')!, startTime: j.safeDuration('startTime'), endTime: j.safeDuration('endTime'), x: (j['x'] as num?)?.toDouble() ?? 0.5, y: (j['y'] as num?)?.toDouble() ?? 0.5, scale: NumericGuard.sanitizeScale((j['scale'] as num?)?.toDouble() ?? 1), rotation: (j['rotation'] as num?)?.toDouble() ?? 0, opacity: NumericGuard.sanitizeOpacity((j['opacity'] as num?)?.toDouble() ?? 1), zIndex: j.safeGet<int>('zIndex', 0)!);
 }
@@ -336,6 +385,30 @@ class ReelTextLayer {
   final double shadowBlur;
   final String animation; // none, fade, slide, pop
   const ReelTextLayer({required this.id, required this.text, required this.startTime, required this.endTime, this.x = 0.5, this.y = 0.5, this.scale = 1, this.rotation = 0, this.fontSize = 24, this.fontFamily = 'Roboto', this.color = 0xFFFFFFFF, this.bgColor = 0x00000000, this.opacity = 1, this.zIndex = 0, this.bold = false, this.italic = false, this.align = 1, this.letterSpacing = 0, this.lineSpacing = 1.2, this.strokeColor = 0x00000000, this.strokeWidth = 0, this.shadowColor = 0x55000000, this.shadowBlur = 4, this.animation = 'none'});
+  ReelTextLayer copyWith({
+    String? id, String? text, Duration? startTime, Duration? endTime,
+    double? x, double? y, double? scale, double? rotation, double? fontSize,
+    String? fontFamily, int? color, int? bgColor, double? opacity, int? zIndex,
+    bool? bold, bool? italic, int? align, double? letterSpacing,
+    double? lineSpacing, int? strokeColor, double? strokeWidth,
+    int? shadowColor, double? shadowBlur, String? animation,
+  }) => ReelTextLayer(
+    id: id ?? this.id, text: text ?? this.text,
+    startTime: startTime ?? this.startTime, endTime: endTime ?? this.endTime,
+    x: x ?? this.x, y: y ?? this.y, scale: scale ?? this.scale,
+    rotation: rotation ?? this.rotation, fontSize: fontSize ?? this.fontSize,
+    fontFamily: fontFamily ?? this.fontFamily, color: color ?? this.color,
+    bgColor: bgColor ?? this.bgColor, opacity: opacity ?? this.opacity,
+    zIndex: zIndex ?? this.zIndex, bold: bold ?? this.bold,
+    italic: italic ?? this.italic, align: align ?? this.align,
+    letterSpacing: letterSpacing ?? this.letterSpacing,
+    lineSpacing: lineSpacing ?? this.lineSpacing,
+    strokeColor: strokeColor ?? this.strokeColor,
+    strokeWidth: strokeWidth ?? this.strokeWidth,
+    shadowColor: shadowColor ?? this.shadowColor,
+    shadowBlur: shadowBlur ?? this.shadowBlur,
+    animation: animation ?? this.animation,
+  );
   Map<String, dynamic> toJson() => {'id': id, 'text': text, 'startTime': startTime.inMilliseconds, 'endTime': endTime.inMilliseconds, 'x': x, 'y': y, 'scale': scale, 'rotation': rotation, 'fontSize': fontSize, 'color': color, 'bgColor': bgColor, 'opacity': opacity, 'zIndex': zIndex, 'fontFamily': fontFamily, 'bold': bold, 'italic': italic, 'align': align, 'letterSpacing': letterSpacing, 'lineSpacing': lineSpacing, 'strokeColor': strokeColor, 'strokeWidth': strokeWidth, 'shadowColor': shadowColor, 'shadowBlur': shadowBlur, 'animation': animation};
   factory ReelTextLayer.fromJson(Map<String, dynamic>? j) => ReelTextLayer(id: j!.safeGet<String>('id', '')!, text: j.safeGet<String>('text', '')!, startTime: j.safeDuration('startTime'), endTime: j.safeDuration('endTime'), x: (j['x'] as num?)?.toDouble() ?? 0.5, y: (j['y'] as num?)?.toDouble() ?? 0.5, scale: NumericGuard.sanitizeScale((j['scale'] as num?)?.toDouble() ?? 1), rotation: (j['rotation'] as num?)?.toDouble() ?? 0, fontSize: (j['fontSize'] as num?)?.toDouble() ?? 24, fontFamily: j.safeGet<String>('fontFamily', 'Roboto')!, color: j.safeGet<int>('color', 0xFFFFFFFF)!, bgColor: j.safeGet<int>('bgColor', 0x00000000)!, opacity: NumericGuard.sanitizeOpacity((j['opacity'] as num?)?.toDouble() ?? 1), zIndex: j.safeGet<int>('zIndex', 0)!, bold: j.safeGet<bool>('bold', false)!, italic: j.safeGet<bool>('italic', false)!, align: j.safeGet<int>('align', 1)!, letterSpacing: (j['letterSpacing'] as num?)?.toDouble() ?? 0, lineSpacing: (j['lineSpacing'] as num?)?.toDouble() ?? 1.2, strokeColor: j.safeGet<int>('strokeColor', 0x00000000)!, strokeWidth: (j['strokeWidth'] as num?)?.toDouble() ?? 0, shadowColor: j.safeGet<int>('shadowColor', 0x55000000)!, shadowBlur: (j['shadowBlur'] as num?)?.toDouble() ?? 4, animation: j.safeGet<String>('animation', 'none')!);
 }
@@ -353,6 +426,13 @@ class ReelStickerLayer {
   final double opacity;
   final int zIndex;
   const ReelStickerLayer({required this.id, required this.asset, required this.startTime, required this.endTime, this.x = 0.5, this.y = 0.5, this.scale = 1, this.rotation = 0, this.opacity = 1, this.zIndex = 0});
+  ReelStickerLayer copyWith({String? id, String? asset, Duration? startTime, Duration? endTime, double? x, double? y, double? scale, double? rotation, double? opacity, int? zIndex}) => ReelStickerLayer(
+    id: id ?? this.id, asset: asset ?? this.asset,
+    startTime: startTime ?? this.startTime, endTime: endTime ?? this.endTime,
+    x: x ?? this.x, y: y ?? this.y, scale: scale ?? this.scale,
+    rotation: rotation ?? this.rotation, opacity: opacity ?? this.opacity,
+    zIndex: zIndex ?? this.zIndex,
+  );
   Map<String, dynamic> toJson() => {'id': id, 'asset': asset, 'startTime': startTime.inMilliseconds, 'endTime': endTime.inMilliseconds, 'x': x, 'y': y, 'scale': scale, 'rotation': rotation, 'opacity': opacity, 'zIndex': zIndex};
   factory ReelStickerLayer.fromJson(Map<String, dynamic>? j) => ReelStickerLayer(id: j!.safeGet<String>('id', '')!, asset: j.safeGet<String>('asset', '')!, startTime: j.safeDuration('startTime'), endTime: j.safeDuration('endTime'), x: (j['x'] as num?)?.toDouble() ?? 0.5, y: (j['y'] as num?)?.toDouble() ?? 0.5, scale: NumericGuard.sanitizeScale((j['scale'] as num?)?.toDouble() ?? 1), rotation: (j['rotation'] as num?)?.toDouble() ?? 0, opacity: NumericGuard.sanitizeOpacity((j['opacity'] as num?)?.toDouble() ?? 1), zIndex: j.safeGet<int>('zIndex', 0)!);
 }

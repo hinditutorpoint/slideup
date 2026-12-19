@@ -1038,14 +1038,23 @@ class _MainScreenState extends ConsumerState<MainScreen>
                       trailing: _buildThemeToggle(colorScheme),
                       onTap: () {},
                     ),
-                    _DrawerItem(
-                      icon: Icons.info_outline_rounded,
-                      title: 'About',
-                      subtitle: 'Version 1.0.0',
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const AboutScreen()),
-                      ),
+                    FutureBuilder<PackageInfo>(
+                      future: PackageInfo.fromPlatform(),
+                      builder: (context, snapshot) {
+                        final info = snapshot.data;
+                        final versionLabel = info != null
+                            ? 'Version ${info.version}'
+                            : 'App info & licenses';
+                        return _DrawerItem(
+                          icon: Icons.info_outline_rounded,
+                          title: 'About',
+                          subtitle: versionLabel,
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(builder: (_) => const AboutScreen()),
+                          ),
+                        );
+                      },
                     ),
                   ],
                 ),

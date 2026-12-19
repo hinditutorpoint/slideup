@@ -49,22 +49,6 @@ class IptvHomeScreen extends ConsumerWidget {
     }
   }
 
-  Future<void> _addSample(BuildContext context, WidgetRef ref) async {
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await ref
-          .read(iptvPlaylistsProvider.notifier)
-          .addFromUrl(url: kIptvSampleUrl);
-      messenger.showSnackBar(
-        const SnackBar(content: Text('Sample playlist added.')),
-      );
-    } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(content: Text('Failed to load sample: $e')),
-      );
-    }
-  }
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final playlists = ref.watch(iptvPlaylistsProvider);
@@ -88,7 +72,6 @@ class IptvHomeScreen extends ConsumerWidget {
       body: playlists.isEmpty
           ? _EmptyState(
               onAdd: () => _openAddSheet(context),
-              onSample: () => _addSample(context, ref),
             )
           : _PlaylistList(
               playlists: playlists,
@@ -224,10 +207,9 @@ class _PlaylistList extends ConsumerWidget {
 }
 
 class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.onAdd, required this.onSample});
+  const _EmptyState({required this.onAdd});
 
   final VoidCallback onAdd;
-  final VoidCallback onSample;
 
   @override
   Widget build(BuildContext context) {
@@ -260,14 +242,9 @@ class _EmptyState extends StatelessWidget {
               label: const Text('Add playlist'),
             ),
             const SizedBox(height: 12),
-            OutlinedButton.icon(
-              onPressed: onSample,
-              icon: const Icon(Icons.auto_awesome),
-              label: const Text('Load sample playlist'),
-            ),
-            const SizedBox(height: 8),
             Text(
-              'Public iptv-org playlist (~10,000 channels)',
+              'Bring your own authorized M3U URL, local file, or XTream credentials.',
+              textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 11,
                 color: colorScheme.onSurfaceVariant,

@@ -30,6 +30,8 @@ import 'providers/audio_handler_provider.dart';
 import 'providers/intent_handler_provider.dart';
 import 'features/converter/services/conversion_manager.dart';
 import 'features/converter/widgets/converter_global_indicator.dart';
+import 'features/reel_editor/persistence/reel_project_repository.dart';
+import 'features/reel_editor/providers/autosave_provider.dart';
 import 'features/epub_reader/models/epub_book.dart';
 import 'features/epub_reader/models/epub_chapter.dart';
 import 'features/epub_reader/models/download_task.dart';
@@ -65,6 +67,15 @@ Future<void> _bootstrapApp() async {
   await Hive.initFlutter();
   await Hive.openBox('settingsBox');
   await Hive.openBox('settings');
+
+  // Reel editor project store — opened once and shared with Riverpod so
+  // autosave and project restore work instead of failing silently.
+  final reelProjectRepo = ReelProjectRepository();
+  try {
+    await reelProjectRepo.init();
+  } catch (e) {
+    debugPrint('Reel project store init error: $e');
+  }
 
   Hive
     ..registerAdapter(LinkTypeAdapter())
@@ -133,7 +144,10 @@ Future<void> _bootstrapApp() async {
 
   runApp(
     ProviderScope(
-      overrides: [audioHandlerProvider.overrideWithValue(audioHandler)],
+      overrides: [
+        audioHandlerProvider.overrideWithValue(audioHandler),
+        reelProjectRepositoryProvider.overrideWithValue(reelProjectRepo),
+      ],
       child: const SlideupMediaPlayerApp(),
     ),
   );

@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../providers/iptv_providers.dart';
-import '../services/iptv_languages.dart';
 
 /// Bottom sheet to add a playlist: M3U URL, local file, or XTream credentials.
 class AddPlaylistSheet extends ConsumerStatefulWidget {
@@ -31,7 +30,7 @@ class _AddPlaylistSheetState extends ConsumerState<AddPlaylistSheet>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 3, vsync: this);
   }
 
   @override
@@ -130,30 +129,6 @@ class _AddPlaylistSheetState extends ConsumerState<AddPlaylistSheet>
     }
   }
 
-  Future<void> _addByLanguage(IptvLanguage language) async {
-    setState(() {
-      _adding = true;
-      _error = null;
-    });
-    try {
-      await ref
-          .read(iptvPlaylistsProvider.notifier)
-          .addFromUrl(
-            url: language.playlistUrl,
-            name: '${language.name} TV',
-            language: language.name,
-          );
-      if (mounted) Navigator.pop(context);
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _adding = false;
-          _error = 'Failed to load ${language.name} playlist.\n$e';
-        });
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -179,7 +154,6 @@ class _AddPlaylistSheetState extends ConsumerState<AddPlaylistSheet>
                 Tab(text: 'URL'),
                 Tab(text: 'File'),
                 Tab(text: 'XTream'),
-                Tab(text: 'Languages'),
               ],
             ),
             const SizedBox(height: 8),
@@ -191,7 +165,6 @@ class _AddPlaylistSheetState extends ConsumerState<AddPlaylistSheet>
                   _buildUrlTab(context),
                   _buildFileTab(context),
                   _buildXtreamTab(context),
-                  _buildLanguagesTab(context),
                 ],
               ),
             ),
@@ -371,45 +344,6 @@ class _AddPlaylistSheetState extends ConsumerState<AddPlaylistSheet>
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildLanguagesTab(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-
-    return GridView.builder(
-      padding: const EdgeInsets.only(bottom: 8),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        mainAxisSpacing: 8,
-        crossAxisSpacing: 8,
-        childAspectRatio: 1.6,
-      ),
-      itemCount: kIptvLanguages.length,
-      itemBuilder: (context, index) {
-        final language = kIptvLanguages[index];
-        return InkWell(
-          onTap: _adding ? null : () => _addByLanguage(language),
-          borderRadius: BorderRadius.circular(10),
-          child: Container(
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: colorScheme.outlineVariant.withValues(alpha: 0.4),
-              ),
-            ),
-            alignment: Alignment.center,
-            child: Text(
-              language.name,
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-          ),
-        );
-      },
     );
   }
 }
