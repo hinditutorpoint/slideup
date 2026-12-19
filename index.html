@@ -4,13 +4,21 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="SlideUp is a high-performance all-in-one media & document suite: 4K video player, video editor, media converter, IPTV live TV, PDF/EPUB reader, private browser, and biometric vault.">
-  <meta name="keywords" content="slideup, media player, flutter, ffmpeg, iptv player, pdf reader, epub reader, video editor, private browser, android">
+  <meta name="keywords" content="slideup, media player, flutter, ffmpeg, iptv player, pdf reader, epub reader, video editor, private browser, android, desktop, windows, macos, linux">
   <meta name="author" content="SlideUp Open Source Project">
   <meta property="og:title" content="SlideUp — Professional All-in-One Media & Document Suite">
   <meta property="og:description" content="Play any media, edit videos, stream 1000+ IPTV channels, read documents, and browse privately without tracking.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://hinditutorpoint.github.io/slideup/">
+  <meta property="og:image" content="https://hinditutorpoint.github.io/slideup/promo_banner.jpg">
+  <meta property="og:site_name" content="SlideUp">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="SlideUp — Professional All-in-One Media & Document Suite">
+  <meta name="twitter:description" content="Play any media, edit videos, stream 1000+ IPTV channels, read documents, and browse privately without tracking.">
+  <meta name="twitter:image" content="https://hinditutorpoint.github.io/slideup/promo_banner.jpg">
   <meta name="theme-color" content="#6C63FF">
+  <link rel="canonical" href="https://hinditutorpoint.github.io/slideup/">
+  <link rel="icon" type="image/png" href="app_icon_512x512.png">
   <title>SlideUp — Professional All-in-One Media &amp; Document Suite</title>
 
   <!-- Google Fonts: Outfit & Inter -->
@@ -76,6 +84,7 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      position: relative;
     }
 
     .brand {
@@ -144,6 +153,20 @@
       box-shadow: 0 6px 18px var(--primary-glow);
     }
 
+    .nav-toggle {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      color: #fff;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 18px;
+      line-height: 1;
+      cursor: pointer;
+    }
+
     /* Container */
     .container {
       max-width: 1200px;
@@ -179,15 +202,27 @@
       line-height: 1.1;
       letter-spacing: -1.5px;
       margin-bottom: 20px;
+      color: #fff;
       background: linear-gradient(180deg, #FFFFFF 30%, #9CA3AF 100%);
       -webkit-background-clip: text;
+      background-clip: text;
       -webkit-text-fill-color: transparent;
     }
 
     .hero-title span {
       background: linear-gradient(135deg, var(--accent), var(--primary));
       -webkit-background-clip: text;
+      background-clip: text;
       -webkit-text-fill-color: transparent;
+    }
+
+    @supports not ((background-clip: text) or (-webkit-background-clip: text)) {
+      .hero-title, .hero-title span {
+        background: none;
+        color: #fff;
+        -webkit-text-fill-color: currentColor;
+      }
+      .hero-title span { color: var(--accent); }
     }
 
     .hero-desc {
@@ -239,6 +274,7 @@
       align-items: center;
       gap: 10px;
       backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
       transition: all 0.2s;
     }
 
@@ -363,6 +399,7 @@
       border-radius: 20px;
       padding: 32px;
       backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
       transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
       position: relative;
       overflow: hidden;
@@ -480,6 +517,7 @@
     }
 
     .btn-download-action {
+      display: block;
       background: linear-gradient(135deg, var(--accent), #00A3FF);
       color: #08090E;
       font-weight: 700;
@@ -579,38 +617,221 @@
       color: var(--text-dim);
     }
 
+    /* Trust strip */
+    .trust-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+      max-width: 860px;
+      margin: 0 auto 48px;
+    }
+
+    .trust-item {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 16px;
+      padding: 16px 12px;
+      text-align: center;
+    }
+
+    .trust-item strong {
+      display: block;
+      font-family: 'Outfit', sans-serif;
+      font-size: 22px;
+      font-weight: 800;
+      color: var(--accent);
+    }
+
+    .trust-item span {
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    /* FAQ */
+    .faq-grid {
+      display: grid;
+      gap: 12px;
+      max-width: 860px;
+      margin: 0 auto 80px;
+    }
+
+    .faq-item {
+      background: var(--bg-card);
+      border: 1px solid var(--border-card);
+      border-radius: 16px;
+      padding: 0 22px;
+      transition: border-color 0.2s;
+    }
+
+    .faq-item[open] {
+      border-color: var(--border-card-hover);
+    }
+
+    .faq-item summary {
+      cursor: pointer;
+      padding: 18px 0;
+      font-family: 'Outfit', sans-serif;
+      font-weight: 600;
+      color: #fff;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .faq-item summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .faq-item summary::after {
+      content: '+';
+      color: var(--accent);
+      font-size: 20px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .faq-item[open] summary::after {
+      content: '−';
+    }
+
+    .faq-item p {
+      color: var(--text-muted);
+      font-size: 14.5px;
+      padding-bottom: 18px;
+    }
+
+    /* Accessibility & polish */
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 0;
+      z-index: 200;
+      background: var(--primary);
+      color: #fff;
+      padding: 10px 18px;
+      border-radius: 0 0 12px 0;
+      text-decoration: none;
+      font-weight: 600;
+    }
+
+    .skip-link:focus {
+      left: 0;
+    }
+
+    a:focus-visible, button:focus-visible, summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+    }
+
+    section[id], #showcase {
+      scroll-margin-top: 90px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+
     @media (max-width: 768px) {
+      .hero-section {
+        padding: 50px 0 40px;
+      }
       .footer-grid {
         grid-template-columns: 1fr;
         gap: 30px;
       }
+      .nav-toggle {
+        display: inline-flex;
+      }
       .nav-links {
         display: none;
+        position: absolute;
+        top: 100%;
+        left: 0;
+        right: 0;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 2px;
+        padding: 16px 24px 20px;
+        background: rgba(8, 9, 14, 0.98);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+      }
+      .nav-links.open {
+        display: flex;
+      }
+      .nav-link {
+        padding: 10px 0;
+      }
+      .btn-nav {
+        text-align: center;
+        margin-top: 10px;
       }
       .showcase-wrapper {
         padding: 20px 10px;
       }
+      .download-box {
+        padding: 36px 20px;
+      }
+      .video-banner {
+        padding: 20px;
+      }
+      .faq-grid {
+        margin-bottom: 50px;
+      }
     }
   </style>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "SlideUp",
+    "applicationCategory": "MultimediaApplication",
+    "operatingSystem": "Android, Windows, macOS, Linux, Web",
+    "description": "Professional all-in-one media and document suite: 4K video player, video editor, media converter, IPTV, PDF/EPUB reader, private browser and biometric vault.",
+    "url": "https://hinditutorpoint.github.io/slideup/",
+    "image": "https://hinditutorpoint.github.io/slideup/promo_banner.jpg",
+    "sameAs": [
+      "https://github.com/hinditutorpoint/slideup",
+      "https://github.com/bhsorg/slide-up"
+    ]
+  }
+  </script>
 </head>
 <body>
 
+  <a href="#main" class="skip-link">Skip to content</a>
+
   <!-- Navigation -->
-  <nav class="navbar">
+  <nav class="navbar" aria-label="Main navigation">
     <div class="nav-container">
       <a href="#" class="brand">
         <div class="brand-logo">▲</div>
         <span class="brand-title">SlideUp</span>
       </a>
-      <div class="nav-links">
+      <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav" onclick="toggleNav(this)">☰</button>
+      <div class="nav-links" id="primary-nav">
         <a href="#features" class="nav-link">Features</a>
         <a href="#showcase" class="nav-link">Screenshots</a>
         <a href="#download" class="nav-link">Download</a>
-        <a href="intro_video.html" class="nav-link" target="_blank">Promo Video</a>
+        <a href="#faq" class="nav-link">FAQ</a>
+        <a href="intro_video.html" class="nav-link" target="_blank" rel="noopener">Promo Video</a>
+        <a href="desktop.html" class="nav-link">Desktop Version</a>
         <a href="https://github.com/hinditutorpoint/slideup" class="btn-nav" target="_blank" rel="noopener">GitHub Repo ↗</a>
       </div>
     </div>
   </nav>
+
+  <main id="main">
 
   <!-- Hero Section -->
   <header class="hero-section">
@@ -619,7 +840,7 @@
         <span>✨</span> SlideUp v1.0 Release · Open Source
       </div>
       <h1 class="hero-title">
-        The Ultimate <span>Media &amp; Document</span> Suite for Android
+        The Ultimate <span>Media &amp; Document</span> Suite for Android &amp; Desktop
       </h1>
       <p class="hero-desc">
         Seamlessly play 4K video, stream 1,000+ IPTV channels, edit and convert formats with FFmpeg, read PDF &amp; EPUB documents, and browse privately without trackers.
@@ -629,21 +850,31 @@
         <a href="#download" class="btn-primary">
           <span>⬇</span> Download APK
         </a>
-        <a href="intro_video.html" class="btn-glass" target="_blank">
+        <a href="intro_video.html" class="btn-glass" target="_blank" rel="noopener">
           <span>▶</span> Watch 60FPS Promo Video
         </a>
+        <a href="desktop.html" class="btn-glass">
+          <span>🖥</span> Desktop Version
+        </a>
+      </div>
+
+      <div class="trust-strip" aria-label="Key highlights">
+        <div class="trust-item"><strong>4K</strong><span>Ultra-HD playback</span></div>
+        <div class="trust-item"><strong>1000+</strong><span>Live IPTV channels</span></div>
+        <div class="trust-item"><strong>0</strong><span>Ads &amp; trackers</span></div>
+        <div class="trust-item"><strong>100%</strong><span>Offline &amp; on-device</span></div>
       </div>
 
       <!-- Interactive Mockup Showcase -->
       <div id="showcase" class="showcase-wrapper">
         <div class="showcase-tabs">
-          <button class="tab-btn active" onclick="filterMockups('all')">All Features</button>
-          <button class="tab-btn" onclick="filterMockups('video')">Video &amp; PiP</button>
-          <button class="tab-btn" onclick="filterMockups('editor')">Video Editor</button>
-          <button class="tab-btn" onclick="filterMockups('audio')">Audio Player</button>
-          <button class="tab-btn" onclick="filterMockups('iptv')">Live IPTV</button>
-          <button class="tab-btn" onclick="filterMockups('reader')">PDF Reader</button>
-          <button class="tab-btn" onclick="filterMockups('browser')">Browser &amp; Tools</button>
+          <button type="button" class="tab-btn active" onclick="filterMockups('all', this)">All Features</button>
+          <button type="button" class="tab-btn" onclick="filterMockups('video', this)">Video &amp; PiP</button>
+          <button type="button" class="tab-btn" onclick="filterMockups('editor', this)">Video Editor</button>
+          <button type="button" class="tab-btn" onclick="filterMockups('audio', this)">Audio Player</button>
+          <button type="button" class="tab-btn" onclick="filterMockups('iptv', this)">Live IPTV</button>
+          <button type="button" class="tab-btn" onclick="filterMockups('reader', this)">PDF Reader</button>
+          <button type="button" class="tab-btn" onclick="filterMockups('browser', this)">Browser &amp; Tools</button>
         </div>
 
         <div class="mockup-grid">
@@ -728,7 +959,7 @@
         <h3>🎬 Watch the Interactive Video Showcase</h3>
         <p>Experience the smooth UI animations, gestures, and feature highlights at 60 FPS.</p>
       </div>
-      <a href="intro_video.html" class="btn-primary" target="_blank">
+      <a href="intro_video.html" class="btn-primary" target="_blank" rel="noopener">
         Launch Video Showcase ↗
       </a>
     </div>
@@ -804,8 +1035,8 @@
   <section id="download" class="container">
     <div class="download-box">
       <div class="pill-badge">🚀 Instant Download</div>
-      <h2 class="section-title">Get SlideUp for Android</h2>
-      <p class="section-subtitle">Choose the optimized build for your processor architecture. Clean, verified APKs generated directly from GitHub Actions.</p>
+      <h2 class="section-title">Get SlideUp for Android &amp; Desktop</h2>
+      <p class="section-subtitle">Choose the optimized Android build for your processor architecture, or grab the desktop version from its own repository. Clean, verified builds generated directly from GitHub Actions.</p>
 
       <div class="dl-cards-grid">
         <a class="dl-card" href="https://github.com/hinditutorpoint/slideup/releases/latest/download/app-arm64-v8a-release.apk" target="_blank" rel="noopener">
@@ -828,9 +1059,50 @@
           <p>For Windows Android Subsystem, Bluestacks &amp; PC Emulators</p>
           <div class="btn-download-action" style="background:#E4E7EB;">Download APK (x86_64)</div>
         </a>
+
+        <div class="dl-card">
+          <span class="dl-arch-badge" style="background:#00A3FF;">DESKTOP</span>
+          <h4>Desktop Version</h4>
+          <p>Run SlideUp on Windows, macOS &amp; Linux from the dedicated desktop repository</p>
+          <a class="btn-download-action" href="desktop.html" style="text-decoration:none;">Get Desktop Version</a>
+          <a href="https://youtu.be/giuWOOvzW4I" target="_blank" rel="noopener" style="display:inline-block;margin-top:12px;font-size:13px;color:var(--text-muted);text-decoration:none;">▶ Watch Desktop Demo</a>
+        </div>
       </div>
     </div>
   </section>
+
+  <!-- FAQ Section -->
+  <section id="faq" class="container">
+    <div class="section-header">
+      <h2 class="section-title">Frequently Asked Questions</h2>
+      <p class="section-subtitle">Quick answers before you install SlideUp.</p>
+    </div>
+
+    <div class="faq-grid">
+      <details class="faq-item">
+        <summary>Is SlideUp free?</summary>
+        <p>Yes. The Android APKs and desktop builds are free to download. The source is source-available under a restricted license, so you can inspect and learn from it, but redistribution requires written permission.</p>
+      </details>
+      <details class="faq-item">
+        <summary>Which platforms are supported?</summary>
+        <p>SlideUp runs on Android 8.0+ and on desktop (Windows, macOS, Linux) via the <a href="https://github.com/bhsorg/slide-up" target="_blank" rel="noopener">desktop repository</a>. A Flutter web build is also available.</p>
+      </details>
+      <details class="faq-item">
+        <summary>How do I install the APK?</summary>
+        <p>Download the build matching your device architecture (ARM64 is recommended for most phones), then allow "Install unknown apps" for your browser or file manager when prompted.</p>
+      </details>
+      <details class="faq-item">
+        <summary>Does SlideUp collect my data?</summary>
+        <p>No. There are no ads, no telemetry, and no account logins. Your media and documents stay on your device.</p>
+      </details>
+      <details class="faq-item">
+        <summary>Where can I report a bug or request a feature?</summary>
+        <p>Open an issue on the <a href="https://github.com/hinditutorpoint/slideup/issues" target="_blank" rel="noopener">Android repository</a> or the <a href="https://github.com/bhsorg/slide-up/issues" target="_blank" rel="noopener">desktop repository</a>. Pull requests are welcome too.</p>
+      </details>
+    </div>
+  </section>
+
+  </main>
 
   <!-- Footer -->
   <footer>
@@ -841,7 +1113,7 @@
             <div class="brand-logo">▲</div>
             <span class="brand-title">SlideUp</span>
           </div>
-          <p>An open source, high-performance multimedia player and document suite for Android.</p>
+          <p>An open source, high-performance multimedia player and document suite for Android &amp; Desktop.</p>
         </div>
 
         <div class="footer-col">
@@ -850,7 +1122,10 @@
             <li><a href="#features">Features</a></li>
             <li><a href="#showcase">Screenshots</a></li>
             <li><a href="#download">Download APK</a></li>
-            <li><a href="intro_video.html" target="_blank">Promo Video</a></li>
+            <li><a href="desktop.html">Desktop Edition</a></li>
+            <li><a href="#faq">FAQ</a></li>
+            <li><a href="intro_video.html" target="_blank" rel="noopener">Promo Video</a></li>
+            <li><a href="https://youtu.be/giuWOOvzW4I" target="_blank" rel="noopener">Desktop Demo Video</a></li>
           </ul>
         </div>
 
@@ -860,6 +1135,7 @@
             <li><a href="privacy.html">Privacy Policy</a></li>
             <li><a href="terms.html">Terms of Service</a></li>
             <li><a href="https://github.com/hinditutorpoint/slideup" target="_blank" rel="noopener">GitHub Repository</a></li>
+            <li><a href="https://github.com/bhsorg/slide-up" target="_blank" rel="noopener">Desktop Repository</a></li>
             <li><a href="https://github.com/hinditutorpoint/slideup/issues" target="_blank" rel="noopener">Issue Tracker</a></li>
           </ul>
         </div>
@@ -875,19 +1151,35 @@
   <script>
     document.getElementById('year').textContent = new Date().getFullYear();
 
-    function filterMockups(category) {
-      document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
-      event.target.classList.add('active');
+    function toggleNav(button) {
+      const nav = document.getElementById('primary-nav');
+      const open = nav.classList.toggle('open');
+      button.setAttribute('aria-expanded', open ? 'true' : 'false');
+      button.textContent = open ? '✕' : '☰';
+    }
 
-      const items = document.querySelectorAll('.phone-item');
-      items.forEach(item => {
-        if (category === 'all' || item.getAttribute('data-cat') === category) {
-          item.style.display = 'block';
-        } else {
-          item.style.display = 'none';
-        }
+    function filterMockups(category, button) {
+      document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+      if (button) button.classList.add('active');
+
+      document.querySelectorAll('.phone-item').forEach(item => {
+        const show = category === 'all' || item.getAttribute('data-cat') === category;
+        item.style.display = show ? 'block' : 'none';
       });
     }
+
+    // Close the mobile menu after choosing a link
+    document.querySelectorAll('#primary-nav a').forEach(link => {
+      link.addEventListener('click', () => {
+        const nav = document.getElementById('primary-nav');
+        const toggle = document.querySelector('.nav-toggle');
+        if (nav.classList.contains('open')) {
+          nav.classList.remove('open');
+          toggle.setAttribute('aria-expanded', 'false');
+          toggle.textContent = '☰';
+        }
+      });
+    });
   </script>
 </body>
 </html>

@@ -1,0 +1,86 @@
+name: ✨ Feature Request
+description: Suggest an idea, enhancement, or new capability for SlideUp.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping shape SlideUp! Describe the problem first, then your idea.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Pre-flight checklist
+      options:
+        - label: I searched the existing issues and this idea has not been suggested yet.
+          required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Is your feature request related to a problem?
+      description: A clear description of what the problem is.
+      placeholder: I'm always frustrated when ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Describe the solution you'd like
+      description: What should SlideUp do?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you've considered
+      description: Other apps, workarounds, or approaches.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Video player / PiP
+        - Video editor
+        - Audio player
+        - IPTV
+        - Media converter
+        - Private browser
+        - Document reader
+        - Files / media library
+        - Settings / UI
+        - Performance
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform(s) this applies to
+      multiple: true
+      options:
+        - Android
+        - Web
+        - Windows
+        - macOS
+        - Linux
+        - iOS
+        - All platforms
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context
+      description: Mockups, screenshots, links, or anything else.
+    validations:
+      required: false

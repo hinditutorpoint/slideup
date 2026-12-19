@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 🔒 Report a security vulnerability
+    url: https://github.com/hinditutorpoint/slideup/security/policy
+    about: Please do not open a public issue for security problems. Follow the SECURITY.md policy instead.
+  - name: 🌐 SlideUp Website
+    url: https://hinditutorpoint.github.io/slideup/
+    about: Explore the official portal, documentation and release downloads.

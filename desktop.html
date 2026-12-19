@@ -1,0 +1,1251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Slide Up is a native desktop media player for Windows built with Tauri 2, Rust, Vue 3 and libmpv. Hardware-accelerated video, lossless audio, synchronized lyrics, torrent streaming, AI upscaling and offline captions.">
+  <meta name="keywords" content="slide up, desktop media player, tauri, rust, vue, libmpv, mpv, windows media player, video player, audio player, live tv, ai upscaling, subtitles, slideup">
+  <meta name="author" content="SlideUp Project">
+  <meta property="og:title" content="Slide Up Desktop — Native Media Player for Windows">
+  <meta property="og:description" content="A high-performance desktop media player built with Tauri 2, Rust, Vue 3 and libmpv. Hardware decoding, lossless audio, AI upscaling and offline captions.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://hinditutorpoint.github.io/slideup/desktop.html">
+  <meta property="og:image" content="https://hinditutorpoint.github.io/slideup/screenshots/desktop/home-dark.png">
+  <meta name="theme-color" content="#6C63FF">
+  <link rel="canonical" href="https://hinditutorpoint.github.io/slideup/desktop.html">
+  <link rel="icon" type="image/png" href="app_icon_512x512.png">
+  <title>Slide Up Desktop — Native Media Player for Windows | Tauri + libmpv</title>
+
+  <!-- Google Fonts: Outfit & Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@500;600;700;800;900&display=swap" rel="stylesheet">
+
+  <style>
+    :root {
+      --primary: #6C63FF;
+      --primary-glow: rgba(108, 99, 255, 0.45);
+      --accent: #00F0FF;
+      --accent-glow: rgba(0, 240, 255, 0.35);
+      --bg-dark: #08090E;
+      --bg-surface: #10121B;
+      --bg-card: rgba(20, 23, 36, 0.75);
+      --border-card: rgba(255, 255, 255, 0.08);
+      --border-card-hover: rgba(108, 99, 255, 0.5);
+      --text-main: #F9FAFB;
+      --text-muted: #9CA3AF;
+      --text-dim: #6B7280;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: var(--bg-dark);
+      color: var(--text-main);
+      line-height: 1.6;
+      overflow-x: hidden;
+      background-image:
+        radial-gradient(circle at 20% 15%, rgba(108, 99, 255, 0.15) 0%, transparent 40%),
+        radial-gradient(circle at 80% 35%, rgba(0, 240, 255, 0.12) 0%, transparent 45%),
+        radial-gradient(circle at 50% 80%, rgba(108, 99, 255, 0.1) 0%, transparent 50%);
+      background-attachment: fixed;
+    }
+
+    /* Top Navigation */
+    .navbar {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: rgba(8, 9, 14, 0.8);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      padding: 16px 0;
+    }
+
+    .nav-container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 0 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      position: relative;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: #fff;
+    }
+
+    .brand-logo {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      overflow: hidden;
+      background: linear-gradient(135deg, var(--primary), var(--accent));
+      box-shadow: 0 4px 15px var(--primary-glow);
+      flex-shrink: 0;
+    }
+
+    .brand-logo img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .brand-title {
+      font-family: 'Outfit', sans-serif;
+      font-size: 22px;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      background: linear-gradient(135deg, #FFF, #D1D5DB);
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      color: #fff;
+    }
+
+    .brand-tag {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      color: var(--accent);
+      border: 1px solid rgba(0, 240, 255, 0.35);
+      background: rgba(0, 240, 255, 0.08);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+    }
+
+    .nav-link {
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 500;
+      transition: color 0.2s;
+    }
+
+    .nav-link:hover {
+      color: #fff;
+    }
+
+    .btn-nav {
+      background: linear-gradient(135deg, var(--primary), #5247E6);
+      color: #fff;
+      padding: 8px 18px;
+      border-radius: 9999px;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      box-shadow: 0 4px 12px var(--primary-glow);
+      transition: all 0.2s;
+    }
+
+    .btn-nav:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 6px 18px var(--primary-glow);
+    }
+
+    .nav-toggle {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      color: #fff;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 18px;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    /* Container */
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Hero Section */
+    .hero-section {
+      padding: 80px 0 40px;
+      text-align: center;
+    }
+
+    .pill-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(108, 99, 255, 0.12);
+      border: 1px solid rgba(108, 99, 255, 0.3);
+      padding: 6px 16px;
+      border-radius: 9999px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--accent);
+      margin-bottom: 24px;
+      box-shadow: 0 0 20px rgba(108, 99, 255, 0.2);
+    }
+
+    .hero-title {
+      font-family: 'Outfit', sans-serif;
+      font-size: clamp(2.6rem, 5.5vw, 4.2rem);
+      font-weight: 900;
+      line-height: 1.1;
+      letter-spacing: -1.5px;
+      margin-bottom: 20px;
+      color: #fff;
+      background: linear-gradient(180deg, #FFFFFF 30%, #9CA3AF 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .hero-title span {
+      background: linear-gradient(135deg, var(--accent), var(--primary));
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    @supports not ((background-clip: text) or (-webkit-background-clip: text)) {
+      .hero-title, .hero-title span {
+        background: none;
+        color: #fff;
+        -webkit-text-fill-color: currentColor;
+      }
+      .hero-title span { color: var(--accent); }
+    }
+
+    .hero-desc {
+      font-size: clamp(1rem, 2vw, 1.25rem);
+      color: var(--text-muted);
+      max-width: 760px;
+      margin: 0 auto 36px;
+    }
+
+    .hero-actions {
+      display: flex;
+      gap: 16px;
+      justify-content: center;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--primary), #4834DF);
+      color: #fff;
+      padding: 14px 32px;
+      border-radius: 14px;
+      font-size: 16px;
+      font-weight: 700;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      box-shadow: 0 8px 25px var(--primary-glow);
+      transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    .btn-primary:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 12px 35px var(--primary-glow);
+    }
+
+    .btn-glass {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      color: #fff;
+      padding: 14px 28px;
+      border-radius: 14px;
+      font-size: 16px;
+      font-weight: 600;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      transition: all 0.2s;
+    }
+
+    .btn-glass:hover {
+      background: rgba(255, 255, 255, 0.1);
+      border-color: rgba(255, 255, 255, 0.3);
+      transform: translateY(-2px);
+    }
+
+    .platform-note {
+      color: var(--text-dim);
+      font-size: 13px;
+      margin-bottom: 44px;
+    }
+
+    .platform-note strong {
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    /* Trust strip */
+    .trust-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 12px;
+      max-width: 900px;
+      margin: 0 auto 48px;
+    }
+
+    .trust-item {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 16px;
+      padding: 16px 12px;
+      text-align: center;
+    }
+
+    .trust-item strong {
+      display: block;
+      font-family: 'Outfit', sans-serif;
+      font-size: 20px;
+      font-weight: 800;
+      color: var(--accent);
+    }
+
+    .trust-item span {
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    /* Hero preview */
+    .hero-preview {
+      max-width: 1040px;
+      margin: 0 auto 80px;
+      border-radius: 22px;
+      overflow: hidden;
+      border: 1px solid var(--border-card);
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.7), 0 0 50px rgba(108, 99, 255, 0.15);
+    }
+
+    .hero-preview img {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    /* Section headers */
+    .section-header {
+      text-align: center;
+      margin-bottom: 48px;
+    }
+
+    .section-title {
+      font-family: 'Outfit', sans-serif;
+      font-size: clamp(2rem, 3.5vw, 2.8rem);
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      margin-bottom: 12px;
+    }
+
+    .section-subtitle {
+      color: var(--text-muted);
+      font-size: 16px;
+      max-width: 640px;
+      margin: 0 auto;
+    }
+
+    /* Video showcase */
+    .video-section {
+      margin-bottom: 80px;
+    }
+
+    .video-embed {
+      position: relative;
+      max-width: 900px;
+      margin: 0 auto;
+      aspect-ratio: 16 / 9;
+      border-radius: 20px;
+      overflow: hidden;
+      background: #000;
+      border: 1px solid var(--border-card);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 40px rgba(108, 99, 255, 0.18);
+    }
+
+    .video-embed iframe {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+
+    .video-facade {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      padding: 0;
+      border: 0;
+      background: #000;
+      cursor: pointer;
+      overflow: hidden;
+    }
+
+    .video-facade img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0.8;
+      transition: opacity 0.2s, transform 0.4s;
+    }
+
+    .video-facade:hover img {
+      opacity: 0.95;
+      transform: scale(1.02);
+    }
+
+    .play-btn {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      width: 84px;
+      height: 84px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #FF3B30, #C4302B);
+      color: #fff;
+      font-size: 30px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding-left: 6px;
+      box-shadow: 0 12px 40px rgba(255, 59, 48, 0.45);
+      transition: transform 0.2s;
+    }
+
+    .video-facade:hover .play-btn {
+      transform: translate(-50%, -50%) scale(1.08);
+    }
+
+    .video-caption {
+      text-align: center;
+      margin-top: 16px;
+      color: var(--text-dim);
+      font-size: 13.5px;
+    }
+
+    .video-caption a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    /* Screenshot gallery */
+    .showcase-wrapper {
+      margin: 0 auto 80px;
+      padding: 30px 20px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-card);
+      border-radius: 28px;
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.7), 0 0 50px rgba(108, 99, 255, 0.15);
+    }
+
+    .showcase-tabs {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 28px;
+    }
+
+    .tab-btn {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: var(--text-muted);
+      padding: 8px 20px;
+      border-radius: 9999px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .tab-btn.active, .tab-btn:hover {
+      background: linear-gradient(135deg, var(--primary), #5247E6);
+      color: #fff;
+      border-color: transparent;
+      box-shadow: 0 4px 15px var(--primary-glow);
+    }
+
+    .shot-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 20px;
+    }
+
+    .shot-card {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 18px;
+      overflow: hidden;
+      transition: transform 0.25s, border-color 0.25s, box-shadow 0.25s;
+    }
+
+    .shot-card:hover {
+      transform: translateY(-4px);
+      border-color: var(--accent);
+      box-shadow: 0 16px 40px rgba(0, 240, 255, 0.12);
+    }
+
+    .shot-card img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .shot-label {
+      padding: 12px 16px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-align: center;
+    }
+
+    /* Features */
+    .features-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 24px;
+      margin-bottom: 80px;
+    }
+
+    .feature-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-card);
+      border-radius: 20px;
+      padding: 32px;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .feature-card::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--primary), transparent);
+      opacity: 0;
+      transition: opacity 0.3s;
+    }
+
+    .feature-card:hover {
+      transform: translateY(-4px);
+      border-color: var(--border-card-hover);
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4), 0 0 30px rgba(108, 99, 255, 0.15);
+    }
+
+    .feature-card:hover::before {
+      opacity: 1;
+    }
+
+    .feature-icon {
+      width: 52px;
+      height: 52px;
+      border-radius: 14px;
+      background: rgba(108, 99, 255, 0.15);
+      border: 1px solid rgba(108, 99, 255, 0.3);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+      margin-bottom: 20px;
+      color: var(--accent);
+    }
+
+    .feature-card h3 {
+      font-family: 'Outfit', sans-serif;
+      font-size: 20px;
+      font-weight: 700;
+      margin-bottom: 10px;
+      color: #fff;
+    }
+
+    .feature-card p {
+      color: var(--text-muted);
+      font-size: 14.5px;
+      line-height: 1.6;
+    }
+
+    /* Tech stack */
+    .table-wrap {
+      overflow-x: auto;
+      margin-bottom: 80px;
+      border-radius: 20px;
+      border: 1px solid var(--border-card);
+      background: var(--bg-card);
+    }
+
+    .tech-table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 560px;
+    }
+
+    .tech-table th, .tech-table td {
+      padding: 15px 22px;
+      text-align: left;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      font-size: 14.5px;
+    }
+
+    .tech-table th {
+      color: #fff;
+      font-family: 'Outfit', sans-serif;
+      font-weight: 600;
+      width: 34%;
+    }
+
+    .tech-table td {
+      color: var(--text-muted);
+    }
+
+    .tech-table tr:last-child th, .tech-table tr:last-child td {
+      border-bottom: 0;
+    }
+
+    /* Download Section */
+    .download-box {
+      background: linear-gradient(135deg, rgba(20, 23, 36, 0.9), rgba(12, 14, 22, 0.95));
+      border: 1px solid rgba(108, 99, 255, 0.3);
+      border-radius: 28px;
+      padding: 56px 40px;
+      text-align: center;
+      margin-bottom: 80px;
+      box-shadow: 0 30px 70px rgba(0, 0, 0, 0.6), 0 0 40px rgba(108, 99, 255, 0.2);
+    }
+
+    .dl-cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 20px;
+      margin-top: 36px;
+    }
+
+    .dl-card {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 20px;
+      padding: 28px 24px;
+      text-align: center;
+      text-decoration: none;
+      color: #fff;
+      transition: all 0.2s;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .dl-card:hover {
+      background: rgba(108, 99, 255, 0.1);
+      border-color: var(--accent);
+      transform: translateY(-4px);
+      box-shadow: 0 15px 30px rgba(0, 240, 255, 0.15);
+    }
+
+    .dl-arch-badge {
+      background: var(--primary);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+
+    .dl-card h4 {
+      font-family: 'Outfit', sans-serif;
+      font-size: 18px;
+      margin-bottom: 6px;
+    }
+
+    .dl-card p {
+      color: var(--text-muted);
+      font-size: 13px;
+      margin-bottom: 20px;
+    }
+
+    .btn-download-action {
+      display: block;
+      background: linear-gradient(135deg, var(--accent), #00A3FF);
+      color: #08090E;
+      font-weight: 700;
+      font-size: 14px;
+      padding: 10px 24px;
+      border-radius: 12px;
+      width: 100%;
+      transition: all 0.2s;
+      text-decoration: none;
+    }
+
+    .dl-card:hover .btn-download-action {
+      filter: brightness(1.1);
+      box-shadow: 0 4px 15px var(--accent-glow);
+    }
+
+    .download-note {
+      margin-top: 24px;
+      color: var(--text-dim);
+      font-size: 13.5px;
+    }
+
+    .download-note a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 50px 0 40px;
+      background: rgba(8, 9, 14, 0.95);
+      color: var(--text-muted);
+      font-size: 14px;
+    }
+
+    .footer-grid {
+      display: grid;
+      grid-template-columns: 2fr 1fr 1fr;
+      gap: 40px;
+      margin-bottom: 40px;
+    }
+
+    .footer-brand p {
+      margin-top: 12px;
+      max-width: 340px;
+      font-size: 13.5px;
+      color: var(--text-dim);
+    }
+
+    .footer-col h5 {
+      color: #fff;
+      font-family: 'Outfit', sans-serif;
+      font-size: 15px;
+      margin-bottom: 14px;
+    }
+
+    .footer-links {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .footer-links a {
+      color: var(--text-muted);
+      text-decoration: none;
+      transition: color 0.2s;
+    }
+
+    .footer-links a:hover {
+      color: var(--accent);
+    }
+
+    .footer-bottom {
+      border-top: 1px solid rgba(255, 255, 255, 0.05);
+      padding-top: 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+      font-size: 13px;
+      color: var(--text-dim);
+    }
+
+    /* Accessibility & polish */
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 0;
+      z-index: 200;
+      background: var(--primary);
+      color: #fff;
+      padding: 10px 18px;
+      border-radius: 0 0 12px 0;
+      text-decoration: none;
+      font-weight: 600;
+    }
+
+    .skip-link:focus {
+      left: 0;
+    }
+
+    a:focus-visible, button:focus-visible, summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+    }
+
+    section[id], #showcase {
+      scroll-margin-top: 90px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+
+    @media (max-width: 768px) {
+      .hero-section {
+        padding: 50px 0 30px;
+      }
+      .footer-grid {
+        grid-template-columns: 1fr;
+        gap: 30px;
+      }
+      .nav-toggle {
+        display: inline-flex;
+      }
+      .nav-links {
+        display: none;
+        position: absolute;
+        top: 100%;
+        left: 0;
+        right: 0;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 2px;
+        padding: 16px 24px 20px;
+        background: rgba(8, 9, 14, 0.98);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+      }
+      .nav-links.open {
+        display: flex;
+      }
+      .nav-link {
+        padding: 10px 0;
+      }
+      .btn-nav {
+        text-align: center;
+        margin-top: 10px;
+      }
+      .showcase-wrapper {
+        padding: 20px 10px;
+      }
+      .download-box {
+        padding: 36px 20px;
+      }
+      .play-btn {
+        width: 64px;
+        height: 64px;
+        font-size: 24px;
+      }
+    }
+  </style>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Slide Up",
+    "applicationCategory": "MultimediaApplication",
+    "operatingSystem": "Windows 10, Windows 11",
+    "description": "Native desktop media player built with Tauri 2, Rust, Vue 3 and libmpv. Hardware-accelerated video, lossless audio, synchronized lyrics, torrent streaming, AI upscaling and offline captions.",
+    "url": "https://hinditutorpoint.github.io/slideup/desktop.html",
+    "sameAs": [
+      "https://github.com/bhsorg/slide-up"
+    ]
+  }
+  </script>
+</head>
+<body>
+
+  <a href="#main" class="skip-link">Skip to content</a>
+
+  <!-- Navigation -->
+  <nav class="navbar" aria-label="Main navigation">
+    <div class="nav-container">
+      <a href="#" class="brand">
+        <span class="brand-logo"><img src="screenshots/desktop/app-icon.png" alt="Slide Up logo"></span>
+        <span class="brand-title">Slide Up</span>
+        <span class="brand-tag">Desktop</span>
+      </a>
+      <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav" onclick="toggleNav(this)">☰</button>
+      <div class="nav-links" id="primary-nav">
+        <a href="#features" class="nav-link">Features</a>
+        <a href="#screenshots" class="nav-link">Screenshots</a>
+        <a href="#video" class="nav-link">Demo Video</a>
+        <a href="#download" class="nav-link">Download</a>
+        <a href="index.html" class="nav-link">Android Edition</a>
+        <a href="https://github.com/bhsorg/slide-up" class="btn-nav" target="_blank" rel="noopener">GitHub Repo ↗</a>
+      </div>
+    </div>
+  </nav>
+
+  <main id="main">
+
+    <!-- Hero Section -->
+    <header class="hero-section">
+      <div class="container">
+        <div class="pill-badge">
+          <span>🖥</span> Slide Up for Desktop · Windows 10 / 11
+        </div>
+        <h1 class="hero-title">
+          Your Media, <span>Natively</span> on Desktop
+        </h1>
+        <p class="hero-desc">
+          A high-performance desktop media player built with Tauri 2, Rust, Vue 3 and a bundled libmpv engine. Native video rendering, lossless audio, synchronized lyrics, torrent streaming, and AI-powered upscaling &mdash; all on your machine.
+        </p>
+
+        <div class="hero-actions">
+          <a href="#download" class="btn-primary">
+            <span>⬇</span> Download for Windows
+          </a>
+          <a href="#video" class="btn-glass">
+            <span>▶</span> Watch Demo Video
+          </a>
+          <a href="https://github.com/bhsorg/slide-up" class="btn-glass" target="_blank" rel="noopener">
+            <span>⌥</span> Source Code
+          </a>
+        </div>
+
+        <p class="platform-note">
+          <strong>Windows 10 / 11 (64-bit)</strong> · Installer includes bundled libmpv · macOS &amp; Linux not yet supported by release builds
+        </p>
+
+        <div class="trust-strip" aria-label="Key highlights">
+          <div class="trust-item"><strong>Native</strong><span>Win32 video surface</span></div>
+          <div class="trust-item"><strong>HW</strong><span>D3D11VA · DXVA2 · NVDEC</span></div>
+          <div class="trust-item"><strong>Lossless</strong><span>FLAC · WAV · ALAC · more</span></div>
+          <div class="trust-item"><strong>AI</strong><span>Upscaling &amp; offline captions</span></div>
+        </div>
+
+        <div class="hero-preview">
+          <img src="screenshots/desktop/slideup.png" alt="Slide Up desktop media player main window" fetchpriority="high">
+        </div>
+      </div>
+    </header>
+
+    <!-- Demo Video -->
+    <section id="video" class="container video-section">
+      <div class="section-header">
+        <h2 class="section-title">See Slide Up Desktop in Action</h2>
+        <p class="section-subtitle">A quick tour of playback, the library, Live TV, lyrics and the AI tools.</p>
+      </div>
+
+      <div class="video-embed" id="desktop-video">
+        <button type="button" class="video-facade" aria-label="Play the Slide Up desktop demo video on YouTube" onclick="loadDesktopVideo(this)">
+          <img src="https://i.ytimg.com/vi/giuWOOvzW4I/maxresdefault.jpg" alt="Slide Up desktop demo video preview"
+               loading="lazy" onerror="this.onerror=null;this.src='https://i.ytimg.com/vi/giuWOOvzW4I/hqdefault.jpg';">
+          <span class="play-btn" aria-hidden="true">▶</span>
+        </button>
+      </div>
+      <p class="video-caption">
+        Official desktop demo &mdash; <a href="https://youtu.be/giuWOOvzW4I" target="_blank" rel="noopener">watch on YouTube ↗</a>
+      </p>
+    </section>
+
+    <!-- Screenshot Gallery -->
+    <section id="screenshots" class="container">
+      <div class="section-header">
+        <h2 class="section-title">A Tour of the App</h2>
+        <p class="section-subtitle">Real screenshots from the desktop player &mdash; dark and light themes included.</p>
+      </div>
+
+      <div class="showcase-wrapper">
+        <div class="showcase-tabs">
+          <button type="button" class="tab-btn active" onclick="filterShots('all', this)">All Features</button>
+          <button type="button" class="tab-btn" onclick="filterShots('video', this)">Video Player</button>
+          <button type="button" class="tab-btn" onclick="filterShots('audio', this)">Audio &amp; Music</button>
+          <button type="button" class="tab-btn" onclick="filterShots('library', this)">Library</button>
+          <button type="button" class="tab-btn" onclick="filterShots('live', this)">Live TV</button>
+          <button type="button" class="tab-btn" onclick="filterShots('settings', this)">Settings &amp; Themes</button>
+        </div>
+
+        <div class="shot-grid">
+          <figure class="shot-card" data-cat="video">
+            <img src="screenshots/desktop/video-playing.png" alt="Slide Up video playback" loading="lazy" decoding="async">
+            <figcaption class="shot-label">🎬 Video Playback</figcaption>
+          </figure>
+          <figure class="shot-card" data-cat="video">
+            <img src="screenshots/desktop/video-pip-playing.png" alt="Slide Up picture-in-picture video" loading="lazy" decoding="async">
+            <figcaption class="shot-label">🔲 Picture-in-Picture</figcaption>
+          </figure>
+          <figure class="shot-card" data-cat="video">
+            <img src="screenshots/desktop/video-player-with-tools.png" alt="Slide Up video player tools" loading="lazy" decoding="async">
+            <figcaption class="shot-label">🛠️ Player Tools &amp; Controls</figcaption>
+          </figure>
+          <figure class="shot-card" data-cat="video">
+            <img src="screenshots/desktop/video-player-settings.png" alt="Slide Up video player settings" loading="lazy" decoding="async">
+            <figcaption class="shot-label">⚙️ Player Settings</figcaption>
+          </figure>
+          <figure class="shot-card" data-cat="video">
+            <img src="screenshots/desktop/video-playing-mini-bottom-dock.png" alt="Slide Up mini player dock" loading="lazy" decoding="async">
+            <figcaption class="shot-label">📌 Mini Player Dock</figcaption>
+          </figure>
+          <figure class="shot-card" data-cat="audio">
+            <img src="screenshots/desktop/music-library.png" alt="Slide Up music library" loading="lazy" decoding="async">
+            <figcaption class="shot-label">🎵 Music Library</figcaption>
+          </figure>
+          <figure class="shot-card" data-cat="library">
+            <img src="screenshots/desktop/playlist.png" alt="Slide Up playlists" loading="lazy" decoding="async">
+            <figcaption class="shot-label">📃 Playlists &amp; Queue</figcaption>
+          </figure>
+          <figure class="shot-card" data-cat="library">
+            <img src="screenshots/desktop/favorites.png" alt="Slide Up favorites" loading="lazy" decoding="async">
+            <figcaption class="shot-label">⭐ Favorites</figcaption>
+          </figure>
+          <figure class="shot-card" data-cat="library">
+            <img src="screenshots/desktop/recents.png" alt="Slide Up recently played" loading="lazy" decoding="async">
+            <figcaption class="shot-label">🕘 Recently Played</figcaption>
+          </figure>
+          <figure class="shot-card" data-cat="library">
+            <img src="screenshots/desktop/video-library.png" alt="Slide Up video library" loading="lazy" decoding="async">
+            <figcaption class="shot-label">🎞️ Video Library</figcaption>
+          </figure>
+          <figure class="shot-card" data-cat="live">
+            <img src="screenshots/desktop/livetv.png" alt="Slide Up live TV streaming" loading="lazy" decoding="async">
+            <figcaption class="shot-label">📺 Live TV &amp; M3U Streams</figcaption>
+          </figure>
+          <figure class="shot-card" data-cat="settings">
+            <img src="screenshots/desktop/app-settings.png" alt="Slide Up settings" loading="lazy" decoding="async">
+            <figcaption class="shot-label">⚙️ App Settings</figcaption>
+          </figure>
+          <figure class="shot-card" data-cat="settings">
+            <img src="screenshots/desktop/home-dark.png" alt="Slide Up home screen in dark theme" loading="lazy" decoding="async">
+            <figcaption class="shot-label">🌙 Home &mdash; Dark Theme</figcaption>
+          </figure>
+          <figure class="shot-card" data-cat="settings">
+            <img src="screenshots/desktop/home-light.png" alt="Slide Up home screen in light theme" loading="lazy" decoding="async">
+            <figcaption class="shot-label">☀️ Home &mdash; Light Theme</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section id="features" class="container">
+      <div class="section-header">
+        <h2 class="section-title">Built for Power Users</h2>
+        <p class="section-subtitle">Everything a desktop player should do &mdash; without a browser engine in the way.</p>
+      </div>
+
+      <div class="features-grid">
+        <div class="feature-card">
+          <div class="feature-icon">🎬</div>
+          <h3>Native Video Playback</h3>
+          <p>Video frames render into a native Win32 child window through libmpv. Hardware decoding probes for D3D11VA, DXVA2 and NVDEC on Windows, with SRT, ASS, SSA and WebVTT subtitle support.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🎵</div>
+          <h3>Audiophile Audio Player</h3>
+          <p>MP3, FLAC, WAV, AAC, OGG, Opus, M4A, ALAC, AIFF and more via libmpv. Synchronized LRCLIB lyrics with click-to-seek, gapless transitions, shuffle, repeat and full queue management.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🪟</div>
+          <h3>Detachable Player Widget</h3>
+          <p>A compact always-on-top window with artwork, progress, playback controls, an expandable queue and a real video preview that borrows the running mpv surface. Drag it anywhere.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🧲</div>
+          <h3>Torrent Parser &amp; File Browser</h3>
+          <p>TypeScript bencode decoder for .torrent files with SHA-1 info hashes, selective track import, companion artwork detection, BEP 19 web seeds and Archive.org stream resolution.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">📡</div>
+          <h3>Online M3U / M3U8 Streaming</h3>
+          <p>Remote playlist fetching through the Rust backend to bypass browser CORS limits, automatic audio/live categorization, URL sanitization, and playlist import/export.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">✨</div>
+          <h3>AI Enhancement Suite</h3>
+          <p>Offline live captions with SenseVoice INT8 ONNX + Silero VAD, real-time FSRCNNX x2 shader enhancement, and Real-ESRGAN x4 batch video upscaling via ONNX Runtime.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🔗</div>
+          <h3>File Associations</h3>
+          <p>Windows associations for common audio and video formats. "Open with" hands files to the running instance instead of spawning duplicates &mdash; the first file plays, the rest join the library.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🎨</div>
+          <h3>Modern Desktop UI</h3>
+          <p>A polished Vue 3 + Tailwind interface with dark and light themes, customizable keyboard shortcuts, SQLite-backed library persistence and a Pinia-powered state layer.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tech Stack -->
+    <section class="container">
+      <div class="section-header">
+        <h2 class="section-title">Under the Hood</h2>
+        <p class="section-subtitle">A native Rust core with a fast Vue front end.</p>
+      </div>
+
+      <div class="table-wrap">
+        <table class="tech-table">
+          <tbody>
+            <tr><th>App shell</th><td>Tauri 2</td></tr>
+            <tr><th>Backend</th><td>Rust · SQLite · libmpv dynamic loader · Win32 embedding</td></tr>
+            <tr><th>Frontend</th><td>Vue 3 · TypeScript · Tailwind CSS · Pinia</td></tr>
+            <tr><th>Media engine</th><td>bundled libmpv-2 (mpv)</td></tr>
+            <tr><th>AI runtime</th><td>ONNX Runtime · SenseVoice · Silero VAD · FSRCNNX · Real-ESRGAN</td></tr>
+            <tr><th>Platform</th><td>Windows 10 / 11 (64-bit) for release builds</td></tr>
+            <tr><th>License</th><td>GPL-3.0</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Download -->
+    <section id="download" class="container">
+      <div class="download-box">
+        <div class="pill-badge">🚀 Instant Download</div>
+        <h2 class="section-title">Get Slide Up for Desktop</h2>
+        <p class="section-subtitle">Windows 10 / 11 (64-bit) installers with bundled libmpv and automatic in-app updates.</p>
+
+        <div class="dl-cards-grid">
+          <a class="dl-card" href="https://github.com/bhsorg/slide-up/releases/latest/download/Slide.Up-x64-setup.exe" target="_blank" rel="noopener">
+            <span class="dl-arch-badge">RECOMMENDED</span>
+            <h4>Windows Installer (EXE)</h4>
+            <p>Classic setup wizard with automatic updates</p>
+            <span class="btn-download-action">Download EXE</span>
+          </a>
+
+          <a class="dl-card" href="https://github.com/bhsorg/slide-up/releases/latest/download/Slide.Up-x64.msi" target="_blank" rel="noopener">
+            <span class="dl-arch-badge" style="background:#57606F;">MSI PACKAGE</span>
+            <h4>Windows Installer (MSI)</h4>
+            <p>For managed installs and silent deployment</p>
+            <span class="btn-download-action" style="background:#E4E7EB;">Download MSI</span>
+          </a>
+
+          <a class="dl-card" href="index.html">
+            <span class="dl-arch-badge" style="background:#3DDC84;">ANDROID</span>
+            <h4>Android Edition</h4>
+            <p>Use SlideUp on phones and tablets instead</p>
+            <span class="btn-download-action" style="background:#E4E7EB;">Open Android Page</span>
+          </a>
+        </div>
+
+        <p class="download-note">
+          All releases and changelogs live on the <a href="https://github.com/bhsorg/slide-up/releases" target="_blank" rel="noopener">GitHub Releases page</a>. macOS and Linux builds are not yet supported &mdash; the source is <a href="https://github.com/bhsorg/slide-up" target="_blank" rel="noopener">available on GitHub</a>.
+        </p>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Footer -->
+  <footer>
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <div class="brand">
+            <span class="brand-logo"><img src="screenshots/desktop/app-icon.png" alt="Slide Up logo"></span>
+            <span class="brand-title">Slide Up</span>
+          </div>
+          <p>A native desktop media player for Windows, built with Tauri 2, Rust, Vue 3 and libmpv. The Android edition is available on the SlideUp home page.</p>
+        </div>
+
+        <div class="footer-col">
+          <h5>Navigation</h5>
+          <ul class="footer-links">
+            <li><a href="#features">Features</a></li>
+            <li><a href="#screenshots">Screenshots</a></li>
+            <li><a href="#video">Demo Video</a></li>
+            <li><a href="#download">Download</a></li>
+            <li><a href="index.html">Android Edition</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h5>Source &amp; Legal</h5>
+          <ul class="footer-links">
+            <li><a href="https://github.com/bhsorg/slide-up" target="_blank" rel="noopener">GitHub Repository</a></li>
+            <li><a href="https://github.com/bhsorg/slide-up/issues" target="_blank" rel="noopener">Issue Tracker</a></li>
+            <li><a href="https://github.com/bhsorg/slide-up/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0 License</a></li>
+            <li><a href="privacy.html">Privacy Policy</a></li>
+            <li><a href="terms.html">Terms of Service</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <div>&copy; <span id="year"></span> SlideUp Project. All rights reserved.</div>
+        <div>Desktop edition built with Tauri, Rust, Vue &amp; libmpv</div>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    document.getElementById('year').textContent = new Date().getFullYear();
+
+    function toggleNav(button) {
+      const nav = document.getElementById('primary-nav');
+      const open = nav.classList.toggle('open');
+      button.setAttribute('aria-expanded', open ? 'true' : 'false');
+      button.textContent = open ? '✕' : '☰';
+    }
+
+    function filterShots(category, button) {
+      document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+      if (button) button.classList.add('active');
+
+      document.querySelectorAll('.shot-card').forEach(card => {
+        const show = category === 'all' || card.getAttribute('data-cat') === category;
+        card.style.display = show ? 'block' : 'none';
+      });
+    }
+
+    function loadDesktopVideo(button) {
+      const wrapper = button.parentElement;
+      wrapper.innerHTML = '<iframe src="https://www.youtube-nocookie.com/embed/giuWOOvzW4I?autoplay=1" title="Slide Up Desktop Demo" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>';
+    }
+
+    // Close the mobile menu after choosing a link
+    document.querySelectorAll('#primary-nav a').forEach(link => {
+      link.addEventListener('click', () => {
+        const nav = document.getElementById('primary-nav');
+        const toggle = document.querySelector('.nav-toggle');
+        if (nav.classList.contains('open')) {
+          nav.classList.remove('open');
+          toggle.setAttribute('aria-expanded', 'false');
+          toggle.textContent = '☰';
+        }
+      });
+    });
+  </script>
+</body>
+</html>

@@ -11,10 +11,14 @@
   [![License](https://img.shields.io/badge/License-Restricted%20Source--Available-red.svg)](LICENSE)
   [![Live Demo](https://img.shields.io/badge/Web-Live%20Portal-6C63FF?logo=google-chrome)](https://hinditutorpoint.github.io/slideup/)
   [![Promo Video](https://img.shields.io/badge/Video-60FPS%20Showcase-00F0FF?logo=youtube)](https://hinditutorpoint.github.io/slideup/intro_video.html)
+  [![Desktop Version](https://img.shields.io/badge/Desktop-Version-6C63FF?logo=windows&logoColor=white)](https://github.com/bhsorg/slide-up)
+  [![Total Downloads](https://img.shields.io/github/downloads/hinditutorpoint/slideup/total?logo=android&logoColor=white&label=downloads&color=3DDC84)](https://github.com/hinditutorpoint/slideup/releases)
+  [![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/hinditutorpoint)
 
   <p align="center">
     <a href="https://hinditutorpoint.github.io/slideup/"><b>Explore Website Portal</b></a> •
     <a href="https://hinditutorpoint.github.io/slideup/intro_video.html"><b>Watch 60FPS Promo Video</b></a> •
+    <a href="https://github.com/bhsorg/slide-up"><b>Desktop Version</b></a> •
     <a href="#-download-release-apks"><b>Download Latest APKs</b></a> •
     <a href="#-key-features"><b>Features</b></a> •
     <a href="#-contributing"><b>Contributing</b></a>
@@ -63,6 +67,39 @@ Directly compiled and optimized by GitHub Actions Release Pipeline:
 | **x86_64** | Android emulators & Windows Subsystem for Android | [**Download x86_64 APK**](https://github.com/hinditutorpoint/slideup/releases/latest/download/app-x86_64-release.apk) |
 
 > 📦 View all releases and changelogs on the [**GitHub Releases Page**](https://github.com/hinditutorpoint/slideup/releases).
+>
+> 🖥️ Prefer a bigger screen? Check out the [**Desktop Version**](https://github.com/bhsorg/slide-up) repository and watch the [**Desktop Demo Video**](https://youtu.be/giuWOOvzW4I).
+
+---
+
+## 📊 Project Statistics
+
+<div align="center">
+
+### 📱 Android Version · [hinditutorpoint/slideup](https://github.com/hinditutorpoint/slideup)
+
+[![Total Downloads](https://img.shields.io/github/downloads/hinditutorpoint/slideup/total?style=flat-square&logo=android&label=total%20downloads&color=3DDC84)](https://github.com/hinditutorpoint/slideup/releases)
+[![Latest Release Downloads](https://img.shields.io/github/downloads/hinditutorpoint/slideup/latest/total?style=flat-square&label=latest%20release%20downloads&color=3DDC84)](https://github.com/hinditutorpoint/slideup/releases/latest)
+[![Stars](https://img.shields.io/github/stars/hinditutorpoint/slideup?style=flat-square&logo=github)](https://github.com/hinditutorpoint/slideup/stargazers)
+[![Forks](https://img.shields.io/github/forks/hinditutorpoint/slideup?style=flat-square&logo=github)](https://github.com/hinditutorpoint/slideup/forks)
+[![Watchers](https://img.shields.io/github/watchers/hinditutorpoint/slideup?style=flat-square&logo=github)](https://github.com/hinditutorpoint/slideup/watchers)
+[![Issues](https://img.shields.io/github/issues/hinditutorpoint/slideup?style=flat-square&logo=github)](https://github.com/hinditutorpoint/slideup/issues)
+[![Pull Requests](https://img.shields.io/github/issues-pr/hinditutorpoint/slideup?style=flat-square&logo=github)](https://github.com/hinditutorpoint/slideup/pulls)
+[![Contributors](https://img.shields.io/github/contributors/hinditutorpoint/slideup?style=flat-square&logo=github)](https://github.com/hinditutorpoint/slideup/graphs/contributors)
+[![Last Commit](https://img.shields.io/github/last-commit/hinditutorpoint/slideup?style=flat-square&logo=git)](https://github.com/hinditutorpoint/slideup/commits/main)
+[![Latest Release](https://img.shields.io/github/v/release/hinditutorpoint/slideup?style=flat-square&logo=github)](https://github.com/hinditutorpoint/slideup/releases)
+
+### 🖥️ Desktop Version · [bhsorg/slide-up](https://github.com/bhsorg/slide-up)
+
+[![Total Downloads](https://img.shields.io/github/downloads/bhsorg/slide-up/total?style=flat-square&label=total%20downloads&color=6C63FF)](https://github.com/bhsorg/slide-up/releases)
+[![Latest Release Downloads](https://img.shields.io/github/downloads/bhsorg/slide-up/latest/total?style=flat-square&label=latest%20release%20downloads&color=6C63FF)](https://github.com/bhsorg/slide-up/releases/latest)
+[![Stars](https://img.shields.io/github/stars/bhsorg/slide-up?style=flat-square&logo=github)](https://github.com/bhsorg/slide-up/stargazers)
+[![Forks](https://img.shields.io/github/forks/bhsorg/slide-up?style=flat-square&logo=github)](https://github.com/bhsorg/slide-up/forks)
+[![Issues](https://img.shields.io/github/issues/bhsorg/slide-up?style=flat-square&logo=github)](https://github.com/bhsorg/slide-up/issues)
+[![Last Commit](https://img.shields.io/github/last-commit/bhsorg/slide-up?style=flat-square&logo=git)](https://github.com/bhsorg/slide-up/commits)
+[![Latest Release](https://img.shields.io/github/v/release/bhsorg/slide-up?style=flat-square&logo=github)](https://github.com/bhsorg/slide-up/releases)
+
+</div>
 
 ---
 
@@ -167,6 +204,29 @@ Directly compiled and optimized by GitHub Actions Release Pipeline:
 | **PDF & Documents** | Syncfusion PDF Viewer (`syncfusion_flutter_pdfviewer`) |
 | **Storage & Database** | SQLite (`sqflite`), Hive (`hive_flutter`), SecureStorage |
 | **Security & Auth** | LocalAuth (`local_auth`), Crypto (`crypto`) |
+
+---
+
+## 💖 Sponsor & Support
+
+<div align="center">
+
+If SlideUp makes your media life easier, consider sponsoring its development. Every contribution funds new features, device testing and faster releases.
+
+[![Sponsor on GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/hinditutorpoint)
+[![Star the Android Repo](https://img.shields.io/badge/Star-Android%20Repo-FFD33D?style=for-the-badge&logo=github&logoColor=black)](https://github.com/hinditutorpoint/slideup/stargazers)
+[![Star the Desktop Repo](https://img.shields.io/badge/Star-Desktop%20Repo-FFD33D?style=for-the-badge&logo=github&logoColor=black)](https://github.com/bhsorg/slide-up/stargazers)
+
+</div>
+
+Other ways you can support the project:
+
+- ⭐ **Star both repositories** — it helps others discover SlideUp.
+- 🐛 **Report bugs** and suggest features via [GitHub Issues](https://github.com/hinditutorpoint/slideup/issues).
+- 🔀 **Contribute code** or documentation — see the [Contributing](#-contributing) section below.
+- 📣 **Spread the word** by sharing SlideUp with friends, forums and communities.
+
+Every bit of support keeps SlideUp free and actively maintained. Thank you! 🙌
 
 ---
 
