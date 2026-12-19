@@ -42,8 +42,8 @@
 | :---: | :---: | :---: |
 | <img src="screenshots/video-editor-screen.png" width="260px" /> | <img src="screenshots/video-editor-more-tools.png" width="260px" /> | <img src="screenshots/video-editor-images.png" width="260px" /> |
 
-### 🎵 High-Fidelity Audio Player & 📺 1000+ Live IPTV Channels
-| Lossless Music & Equalizer | Live IPTV Player | IPTV Playlists & Categories |
+### 🎵 High-Fidelity Audio Player & 📺 IPTV Playlist Player
+| Lossless Music & Equalizer | IPTV Stream Player | IPTV Playlists & Categories |
 | :---: | :---: | :---: |
 | <img src="screenshots/audio-player.png" width="260px" /> | <img src="screenshots/iptv-player.png" width="260px" /> | <img src="screenshots/iptv-playlist.png" width="260px" /> |
 
@@ -169,10 +169,10 @@ Directly compiled and optimized by GitHub Actions Release Pipeline:
 - **Hardware Acceleration:** Auto-detect MediaCodec accelerated encoding.
 - **Background Foreground Service:** Converts large media queues reliably in the background with persistent progress notifications.
 
-### 📺 4. Live IPTV & Radio Streaming
-- **Multiple Playlist Sources:** Import via M3U URLs, local `.m3u` files, or XTream Codes API.
-- **Split Screen Player:** Watch live in the top viewport while exploring categories and channels below.
-- **28+ Language Quick-Start:** One-tap presets for Hindi, English, Tamil, Telugu, Bengali, Malayalam, and more.
+### 📺 4. IPTV Playlist Player (Bring Your Own Playlist)
+- **Multiple Playlist Sources:** Import via your own authorized M3U URLs, local `.m3u` files, or XTream Codes API.
+- **Split Screen Player:** Watch streams in the top viewport while exploring categories and channels below.
+- **No Built-In Channels:** SlideUp does not host, bundle, or provide any IPTV channels or copyrighted streams.
 
 ### 🎵 5. Audio Player & Speaker Suite
 - **Lock Screen & Notification Controls:** Full playback controls via `audio_service` and `just_audio`.

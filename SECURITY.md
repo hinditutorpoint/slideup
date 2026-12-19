@@ -15,7 +15,7 @@ public disclosure.
 
 ### How to report
 
-Email the maintainers at: (add your security contact email here)
+Email the maintainers at: hinditutorpoint@gmail.com
 
 Include in your report:
 

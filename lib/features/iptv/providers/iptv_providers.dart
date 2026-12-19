@@ -17,10 +17,6 @@ final iptvDatasourceProvider = Provider<IptvDatasource>((ref) {
   return ds;
 });
 
-/// Sample public playlist used as a quick-start template.
-const String kIptvSampleUrl =
-    'https://iptv-org.github.io/iptv/languages/hin.m3u';
-
 // ═══════════════════════════════════════════════════════
 // Playlists list
 // ═══════════════════════════════════════════════════════

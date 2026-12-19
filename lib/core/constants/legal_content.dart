@@ -7,7 +7,7 @@ class LegalContent {
   static const String grievanceOfficerEmail = 'hinditutorpoint@gmail.com';
   static const String companyWebsite =
       'https://hinditutorpoint.github.io/slideup/';
-  static const String lastUpdated = 'January 1, 2025';
+  static const String lastUpdated = 'December 19, 2026';
 
   static const String privacyPolicy =
       '''
@@ -15,123 +15,82 @@ Privacy Policy
 
 Last Updated: $lastUpdated
 
-$companyName ("we," "our," or "us") operates the $appName mobile application (the "App"). This Privacy Policy explains how we collect, use, disclose, and safeguard your information when you use our App.
+$companyName ("we," "our," or "us") operates the $appName mobile application (the "App"). This Privacy Policy explains how we access, use, store, and safeguard information when you use the App.
 
-Please read this Privacy Policy carefully. By using the App, you agree to the collection and use of information in accordance with this policy.
+CORE PRIVACY PRINCIPLE
+$appName is primarily a local multimedia player, editor, and document reader. Your local media files (videos, audio, images, documents, and locked vault files) remain strictly on your device and are NOT uploaded or sold to external servers. The App does NOT include third-party advertising or analytics SDKs.
 
-1. INFORMATION WE COLLECT
+1. INFORMATION WE ACCESS & STORE LOCALLY
 
-1.1 Information You Provide
-• Search queries you enter in the App
-• Content you choose to download
-• Items you mark as favorites/liked
-• Any feedback or correspondence you send to us
+1.1 Device Storage & Local Media
+• The App accesses local storage to discover, organize, play, edit, convert, and manage your media and document files strictly offline on your device.
+• When you use the Biometric Vault, new locked files (.slock) are encrypted locally using authenticated AES-256-GCM encryption with PBKDF2-HMAC-SHA256 key derivation. Legacy SLOCK_V1 files remain supported for backward-compatible decryption.
 
-1.2 Automatically Collected Information
-• Device information (device type, operating system, unique device identifiers)
-• App usage data (features used, time spent, crash reports)
-• Network information (connection type, carrier)
-• Storage information (download locations, file sizes)
+1.2 App Settings & Local Databases
+• Playback history, bookmarks, playlists, download records, and preferences are stored locally on your device using SQLite, Hive, and Android secure storage.
+• Sensitive vault keys, SAF folder grants, databases, and temporary decrypted caches are excluded from Android cloud backup and device-to-device transfer rules.
 
-1.3 Information from Third Parties
-• Content metadata from Archive.org (titles, descriptions, creators, etc.)
-• Thumbnail images and media files from Archive.org
+1.3 Network Requests
+• When you voluntarily use online features (such as IPTV playlists, Archive.org search, AdGuard filter updates, Pixabay stock media, AI image generation, Google Cast, or the in-app private browser), requests are sent directly to the respective destination servers. We do not store your browsing history or media files on remote servers.
 
-2. HOW WE USE YOUR INFORMATION
+2. PERMISSIONS AND THEIR PURPOSES
 
-We use the collected information for the following purposes:
+• Storage / Media Access (READ_MEDIA_VIDEO, READ_MEDIA_AUDIO, READ_MEDIA_IMAGES, legacy READ/WRITE_EXTERNAL_STORAGE): To index, play, edit, and save local media and document files.
+• All Files Access (MANAGE_EXTERNAL_STORAGE, optional): Used only for full local file management, vault operations, and direct backup/export on Android 11+ where Storage Access Framework (SAF) alone does not cover a user-selected directory.
+• Camera (CAMERA, optional): Requested only when you explicitly choose to capture an image from the editor/picker.
+• Internet & Network State (INTERNET, ACCESS_NETWORK_STATE): For streaming user-provided IPTV playlists, Archive.org, filter list updates, stock media, AI image generation, and browsing.
+• Wi-Fi Multicast (CHANGE_WIFI_MULTICAST_STATE): For discovering Google Cast / mDNS receivers on your local network.
+• Foreground Service (mediaPlayback / mediaProcessing): To keep audio playback, casting, and FFmpeg media conversion running reliably while backgrounded.
+• Post Notifications (POST_NOTIFICATIONS): To display playback controls, conversion progress, and download status notifications.
+• Biometric Authentication (USE_BIOMETRIC, legacy USE_FINGERPRINT on API 24-27): To unlock local Vault files. Biometric templates are handled strictly by Android OS and never stored by the App.
+• Display Over Other Apps (SYSTEM_ALERT_WINDOW, optional): Requested only when you explicitly enable floating popup playback.
 
-• To provide and maintain the App's functionality
-• To process and manage your downloads
-• To save your preferences and favorites locally
-• To improve and optimize the App's performance
-• To detect and prevent technical issues
-• To respond to your requests and provide support
-• To comply with legal obligations
+3. THIRD-PARTY SERVICES & INTEGRATIONS
 
-3. DATA STORAGE AND SECURITY
+The App connects to third-party services only when you use the corresponding feature:
+• Internet Archive (Archive.org): Public catalog search and downloads (subject to Archive.org's terms and privacy policy).
+• User-Provided IPTV / M3U Playlists & XTream Servers: Direct streaming from URLs you supply. Note: While HTTPS is enforced by default, legacy third-party stream servers you enter may require secure HTTPS URLs.
+• AdGuard Filter Lists (raw.githubusercontent.com/AdguardTeam/AdguardFilters): Downloaded locally only to block advertising and tracking domains inside the private browser.
+• Pixabay Stock Media API (optional, when configured): Search and preview of royalty-free stock media/music in the editor.
+• AI Image Generation APIs (optional, when configured): Text prompts you submit are transmitted to your selected AI provider (such as Stability AI, OpenAI, Replicate, DeepAI, Lexica, OpenRouter) or the project Cloudflare Worker endpoint (smplus.hinditutorpoint.workers.dev).
+• Google Cast: Local-network media casting powered by Google Play services Cast framework.
+• Embedded WebView (Private Browser): Websites you visit operate under their own privacy policies. Private mode disables persistent caching and third-party cookies and enforces safe browsing and strict mixed-content blocking.
 
-3.1 Local Storage
-• Your favorites, liked items, and download history are stored locally on your device using SQLite database
-• Downloaded files are stored in your device's storage
-• We do not upload your personal data to external servers
+4. DATA SHARING & DISCLOSURE
 
-3.2 Security Measures
-• All network communications use HTTPS encryption
-• Local database is protected by your device's security measures
-• We implement industry-standard security practices
+We do not sell, rent, or trade personal data with advertisers or data brokers. No third-party analytics or crash-reporting SDKs are bundled in the App. We may disclose information only if required by law.
 
-4. THIRD-PARTY SERVICES
+5. DATA SECURITY
 
-4.1 Archive.org
-This App accesses content from the Internet Archive (Archive.org). When you search for or download content, you are subject to Archive.org's Terms of Service and Privacy Policy. We encourage you to review their policies at:
-• https://archive.org/about/terms.php
-• https://archive.org/about/privacy.php
+• HTTPS is enforced by default for external network requests via Android Network Security Configuration.
+• Local Vault credentials are stored using Android Keystore-backed secure storage.
+• New .slock vault files use authenticated AES-256-GCM encryption with random salts and nonces.
+• Sensitive databases and vault keys are excluded from Android backups and device transfers.
 
-4.2 Analytics (if applicable)
-We may use analytics services to understand App usage. These services may collect:
-• Anonymous usage statistics
-• Crash reports and performance data
-• Device and network information
+6. USER CONTROL & DATA DELETION
 
-5. DATA SHARING
-
-We do not sell, trade, or rent your personal information to third parties. We may share information in the following circumstances:
-
-• With your consent
-• To comply with legal obligations
-• To protect our rights, privacy, safety, or property
-• In connection with a merger, acquisition, or sale of assets
-
-6. YOUR RIGHTS AND CHOICES
-
-6.1 Access and Control
-• You can clear your search history at any time
-• You can delete liked items and favorites
-• You can delete downloaded files
-• You can uninstall the App to remove all local data
-
-6.2 Permissions
-The App may request the following permissions:
-• Storage: To save downloaded files
-• Network: To search and download content
-• Notifications: To show download progress
-
-You can manage these permissions in your device settings.
+• Clear cache, playback history, and saved playlists anytime inside App Settings.
+• Delete locked files or downloaded items directly from the File Manager or Vault.
+• Uninstalling the App removes all locally stored app configurations, keys, and databases.
 
 7. CHILDREN'S PRIVACY
 
-The App is not intended for children under 13 years of age. We do not knowingly collect personal information from children under 13. If you are a parent or guardian and believe your child has provided us with personal information, please contact us.
+The App is not directed to children under 13 years of age. We do not knowingly collect personal information from children under 13.
 
-8. DATA RETENTION
+8. CHANGES TO THIS PRIVACY POLICY
 
-• Local data (favorites, downloads) is retained until you delete it or uninstall the App
-• We do not retain your data on external servers
-• Cached data may be automatically cleared by your device
+We may update this Privacy Policy periodically by updating the "Last Updated" date and publishing the revised version both in-app and at $companyWebsite.
 
-9. INTERNATIONAL USERS
-
-If you are accessing the App from outside [Your Country], please be aware that your information may be transferred to, stored, and processed in [Your Country] where our servers are located.
-
-10. CHANGES TO THIS PRIVACY POLICY
-
-We may update this Privacy Policy from time to time. We will notify you of any changes by:
-• Posting the new Privacy Policy in the App
-• Updating the "Last Updated" date
-
-Your continued use of the App after any changes indicates your acceptance of the updated Privacy Policy.
-
-11. CONTACT US
-
-If you have questions or concerns about this Privacy Policy, please contact us at:
+9. CONTACT & GRIEVANCE OFFICER
 
 Developer Email: $companyEmail
 Grievance Officer Email: $grievanceOfficerEmail
 Website: $companyWebsite
+Issue Tracker: https://github.com/hinditutorpoint/slideup/issues
 
-12. CONSENT
+10. CONSENT
 
-By using the $appName App, you consent to this Privacy Policy.
+By using $appName, you consent to this Privacy Policy.
 ''';
 
   static const String termsOfService =
@@ -383,8 +342,6 @@ Please check individual items for specific license information.
   static const String aboutApp =
       '''
 About $appName
-
-Version: 1.0.0
 
 $appName is a mobile application that provides easy access to the vast collection of free content available on the Internet Archive (Archive.org).
 

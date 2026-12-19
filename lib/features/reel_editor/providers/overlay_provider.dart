@@ -32,6 +32,9 @@ class OverlayNotifier extends StateNotifier<ReelProject?> {
     state = state!.copyWith(textLayers: state!.textLayers.where((e) => e.id != id).toList());
     onChanged?.call(state!);
   }
+
+  /// Replace a text object's content without changing its timing/transform.
+  void replaceText(String id, String text) => updateText(id, text: text);
   void addSticker(ReelStickerLayer s) {
     if (state == null) return;
     state = state!.copyWith(stickerLayers: [...state!.stickerLayers, s]);
@@ -68,6 +71,17 @@ class OverlayNotifier extends StateNotifier<ReelProject?> {
     onChanged?.call(state!);
   }
 
+  /// Swap a sticker for a different asset while keeping position/timing.
+  void replaceSticker(String id, String asset) {
+    if (state == null) return;
+    final list = [...state!.stickerLayers];
+    final idx = list.indexWhere((e) => e.id == id);
+    if (idx == -1) return;
+    list[idx] = list[idx].copyWith(asset: asset);
+    state = state!.copyWith(stickerLayers: list);
+    onChanged?.call(state!);
+  }
+
   void updateOverlay(String id, {double? scale, double? rotation, double? opacity, double? x, double? y}) {
     if (state == null) return;
     final list = [...state!.overlayTracks];
@@ -90,6 +104,17 @@ class OverlayNotifier extends StateNotifier<ReelProject?> {
   void deleteOverlay(String id) {
     if (state == null) return;
     state = state!.copyWith(overlayTracks: state!.overlayTracks.where((e) => e.id != id).toList());
+    onChanged?.call(state!);
+  }
+
+  /// Swap an image overlay's source file while keeping position/timing.
+  void replaceOverlay(String id, String imagePath) {
+    if (state == null) return;
+    final list = [...state!.overlayTracks];
+    final idx = list.indexWhere((e) => e.id == id);
+    if (idx == -1) return;
+    list[idx] = list[idx].copyWith(imagePath: imagePath);
+    state = state!.copyWith(overlayTracks: list);
     onChanged?.call(state!);
   }
 }

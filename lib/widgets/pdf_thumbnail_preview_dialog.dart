@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'dart:io';
 import '../services/thumbnail_service.dart';
+import 'hlv_image.dart';
 import 'pdf/pdf_password_dialog.dart';
 
 class PdfThumbnailPreviewDialog extends StatefulWidget {
@@ -214,8 +214,8 @@ class _PdfThumbnailPreviewDialogState extends State<PdfThumbnailPreviewDialog> {
                         ),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(4),
-                          child: Image.file(
-                            File(_thumbnails[index]),
+                          child: HlvImage(
+                            filePath: _thumbnails[index],
                             fit: BoxFit.cover,
                             errorBuilder: (context, error, stackTrace) {
                               return const Center(

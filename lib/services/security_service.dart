@@ -1,11 +1,14 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'package:crypto/crypto.dart';
+import 'package:cryptography/cryptography.dart' as crypto_gcm;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:crypto/crypto.dart';
-import 'dart:convert';
 import 'package:local_auth/local_auth.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'saf_service.dart';
 
 enum AppLockType {
   password,
@@ -312,7 +315,7 @@ class SecurityService {
     return locks.containsKey(fileId);
   }
 
-  /// Retrieves the original file extension for a `.slock` file from secure storage
+  /// Magic header for legacy SLOCK_V1 files (read-only backward compatibility).
   static const List<int> _slockMagicBytes = [
     0x53,
     0x4C,
@@ -324,7 +327,70 @@ class SecurityService {
     0x31
   ]; // "SLOCK_V1"
 
-  /// Reads embedded metadata from a `.slock` file if present
+  /// Magic header for authenticated SLOCK_V2 files (AES-256-GCM + PBKDF2-HMAC-SHA256).
+  static const List<int> _slockV2MagicBytes = [
+    0x53,
+    0x4C,
+    0x4F,
+    0x43,
+    0x4B,
+    0x5F,
+    0x56,
+    0x32
+  ]; // "SLOCK_V2"
+
+  static const int _slockV2Pbkdf2Iterations = 100000;
+  static const int _slockV2ChunkSize = 64 * 1024; // 64 KiB
+  static const int _slockV2GcmMacLength = 16;
+
+  static final crypto_gcm.AesGcm _aesGcm = crypto_gcm.AesGcm.with256bits();
+
+  Uint8List _randomBytes(int length) {
+    final rng = Random.secure();
+    return Uint8List.fromList(List<int>.generate(length, (_) => rng.nextInt(256)));
+  }
+
+  List<int> _chunkNonce(List<int> baseNonce, int chunkIndex) {
+    return <int>[
+      baseNonce[0],
+      baseNonce[1],
+      baseNonce[2],
+      baseNonce[3],
+      baseNonce[4],
+      baseNonce[5],
+      baseNonce[6],
+      baseNonce[7],
+      (chunkIndex >> 24) & 0xFF,
+      (chunkIndex >> 16) & 0xFF,
+      (chunkIndex >> 8) & 0xFF,
+      chunkIndex & 0xFF,
+    ];
+  }
+
+  List<int> _chunkAad(int chunkIndex) {
+    return <int>[
+      ..._slockV2MagicBytes,
+      (chunkIndex >> 24) & 0xFF,
+      (chunkIndex >> 16) & 0xFF,
+      (chunkIndex >> 8) & 0xFF,
+      chunkIndex & 0xFF,
+    ];
+  }
+
+  Future<crypto_gcm.SecretKey> _deriveV2Key(
+    String password,
+    List<int> saltBytes, {
+    int iterations = _slockV2Pbkdf2Iterations,
+  }) async {
+    final pbkdf2 = crypto_gcm.Pbkdf2(
+      macAlgorithm: crypto_gcm.Hmac.sha256(),
+      iterations: iterations,
+      bits: 256,
+    );
+    return pbkdf2.deriveKeyFromPassword(password: password, nonce: saltBytes);
+  }
+
+  /// Reads embedded metadata from a `.slock` file (supports SLOCK_V2 and legacy SLOCK_V1).
   Future<Map<String, dynamic>?> readSlockEmbeddedHeader(String filePath) async {
     try {
       final file = File(filePath);
@@ -336,7 +402,9 @@ class SecurityService {
       final raf = await file.open(mode: FileMode.read);
       try {
         final magic = await raf.read(8);
-        if (!_listEquals(magic, _slockMagicBytes)) {
+        final isV2 = _listEquals(magic, _slockV2MagicBytes);
+        final isV1 = _listEquals(magic, _slockMagicBytes);
+        if (!isV2 && !isV1) {
           return null;
         }
 
@@ -349,6 +417,7 @@ class SecurityService {
         final jsonStr = utf8.decode(jsonBytes);
         final map = jsonDecode(jsonStr) as Map<String, dynamic>;
         map['_headerOffset'] = 10 + jsonLen;
+        map['_formatVersion'] = isV2 ? 2 : 1;
         return map;
       } finally {
         await raf.close();
@@ -400,7 +469,8 @@ class SecurityService {
     }
   }
 
-  /// Embeds security header (original name, extension, password hash, salt & lockType) and encrypts payload
+  /// Embeds SLOCK_V2 security header and encrypts payload using chunked
+  /// authenticated AES-256-GCM with PBKDF2-HMAC-SHA256 key derivation.
   Future<File?> writeSlockFileWithHeader({
     required File inputFile,
     required String targetPath,
@@ -408,17 +478,27 @@ class SecurityService {
     required String password,
     String? origName,
   }) async {
+    final tempPath = '$targetPath.tmp';
+    final outputFile = File(tempPath);
     try {
-      final salt = DateTime.now().millisecondsSinceEpoch.toString();
-      final saltedHash = hashPassword('$password:$salt');
+      final saltBytes = _randomBytes(16);
+      final baseNonceBytes = _randomBytes(8);
+      final saltB64 = base64Encode(saltBytes);
+      final nonceB64 = base64Encode(baseNonceBytes);
+      final saltedHash = hashPassword('$password:$saltB64');
       final currentLockType = await getAppLockType();
       final fullName = origName ?? p.basename(inputFile.path);
 
       final metaObj = {
-        'v': 1,
+        'v': 2,
+        'alg': 'AES-256-GCM',
+        'kdf': 'PBKDF2-HMAC-SHA256',
+        'iter': _slockV2Pbkdf2Iterations,
+        'chunkSize': _slockV2ChunkSize,
         'name': fullName,
         'ext': origExt,
-        'salt': salt,
+        'salt': saltB64,
+        'nonce': nonceB64,
         'hash': saltedHash,
         'lockType': currentLockType.keyName,
         'enc': true,
@@ -429,39 +509,110 @@ class SecurityService {
       final jsonLen = jsonBytes.length;
       final lenBytes = [(jsonLen >> 8) & 0xFF, jsonLen & 0xFF];
 
-      final tempPath = '$targetPath.tmp';
-      final outputFile = File(tempPath);
-      final sink = outputFile.openWrite();
+      final secretKey = await _deriveV2Key(password, saltBytes);
 
-      // Write Header
-      sink.add(_slockMagicBytes);
-      sink.add(lenBytes);
-      sink.add(jsonBytes);
+      // Use RandomAccessFile instead of IOSink so permission/open errors are
+      // caught synchronously inside try/catch (never leaking as uncaught zone errors).
+      final isRemovable = targetPath.startsWith('/storage/') &&
+          !targetPath.startsWith('/storage/emulated/');
+      File stagingFile = outputFile;
+      if (isRemovable) {
+        final appTmp = await getTemporaryDirectory();
+        stagingFile = File(
+          p.join(appTmp.path, 'slock_stage_${DateTime.now().microsecondsSinceEpoch}.tmp'),
+        );
+      }
 
-      // Encrypt Payload Bytes
-      final cipherKey = _deriveCipherKey(password, salt);
-      final encryptedStream = _transformStream(inputFile.openRead(), cipherKey);
-      await sink.addStream(encryptedStream);
-      await sink.flush();
-      await sink.close();
+      final outRaf = await stagingFile.open(mode: FileMode.write);
+      try {
+        // Write SLOCK_V2 Header
+        await outRaf.writeFrom(_slockV2MagicBytes);
+        await outRaf.writeFrom(lenBytes);
+        await outRaf.writeFrom(jsonBytes);
+
+        // Encrypt Payload in authenticated 64 KiB chunks
+        final raf = await inputFile.open(mode: FileMode.read);
+        try {
+          int chunkIndex = 0;
+          while (true) {
+            final plainChunk = await raf.read(_slockV2ChunkSize);
+            if (plainChunk.isEmpty) break;
+            final box = await _aesGcm.encrypt(
+              plainChunk,
+              secretKey: secretKey,
+              nonce: _chunkNonce(baseNonceBytes, chunkIndex),
+              aad: _chunkAad(chunkIndex),
+            );
+            final ct = box.cipherText;
+            final lenHdr = <int>[
+              (ct.length >> 24) & 0xFF,
+              (ct.length >> 16) & 0xFF,
+              (ct.length >> 8) & 0xFF,
+              ct.length & 0xFF,
+            ];
+            await outRaf.writeFrom(lenHdr);
+            await outRaf.writeFrom(ct);
+            await outRaf.writeFrom(box.mac.bytes);
+            chunkIndex++;
+          }
+        } finally {
+          await raf.close();
+        }
+        await outRaf.flush();
+      } finally {
+        await outRaf.close();
+      }
+
+      if (isRemovable) {
+        final bytes = await stagingFile.readAsBytes();
+        var status = await SafService.instance.writeFile(targetPath, bytes);
+        if (status == 'needs_tree') {
+          final picked = await SafService.instance.pickTree();
+          if (picked != null) {
+            status = await SafService.instance.writeFile(targetPath, bytes);
+          }
+        }
+        try {
+          await stagingFile.delete();
+        } catch (_) {}
+        if (status != 'ok') {
+          debugPrint('⚠️ SAF write failed for $targetPath: $status');
+          return null;
+        }
+        if (await inputFile.exists() && inputFile.path != targetPath) {
+          final delStatus = await SafService.instance.deleteFile(inputFile.path);
+          if (delStatus != 'ok') {
+            debugPrint('⚠️ SAF delete failed for ${inputFile.path}: $delStatus');
+          }
+        }
+        return File(targetPath);
+      }
 
       if (await inputFile.exists() && inputFile.path != targetPath) {
         await inputFile.delete();
       }
       return await outputFile.rename(targetPath);
     } catch (e) {
-      debugPrint('⚠️ Error writing embedded slock header: $e');
+      debugPrint('⚠️ Error writing SLOCK_V2 encrypted file: $e');
+      if (await outputFile.exists()) {
+        try {
+          await outputFile.delete();
+        } catch (_) {}
+      }
       return null;
     }
   }
 
-  /// Restores original file from .slock file by stripping header and decrypting payload
+  /// Restores original file from `.slock` file (supports SLOCK_V2 AES-256-GCM
+  /// and legacy read-only SLOCK_V1). Never deletes the source on failure.
   Future<File?> restoreSlockFileFromHeader({
     required File slockFile,
     required String restoredPath,
     String? password,
     bool deleteOriginal = true,
   }) async {
+    final tempPath = '$restoredPath.tmp';
+    final outputFile = File(tempPath);
     try {
       final meta = await readSlockEmbeddedHeader(slockFile.path);
       if (meta == null || meta['_headerOffset'] == null) {
@@ -473,10 +624,7 @@ class SecurityService {
       }
 
       final headerOffset = meta['_headerOffset'] as int;
-      final tempPath = '$restoredPath.tmp';
-      final outputFile = File(tempPath);
-      final sink = outputFile.openWrite();
-
+      final formatVersion = (meta['_formatVersion'] as int?) ?? 1;
       final isEncrypted = meta['enc'] == true;
       final salt = meta['salt'] as String? ?? '';
       final expectedHash = meta['hash'] as String?;
@@ -509,19 +657,110 @@ class SecurityService {
         }
       }
 
-      if (isEncrypted && salt.isNotEmpty) {
-        final cipherKey = _deriveCipherKey(passToUse, salt);
-        final decryptedStream = _transformStream(
-          slockFile.openRead(headerOffset),
-          cipherKey,
+      final isRemovable = restoredPath.startsWith('/storage/') &&
+          !restoredPath.startsWith('/storage/emulated/');
+      File stagingFile = outputFile;
+      if (isRemovable) {
+        final appTmp = await getTemporaryDirectory();
+        stagingFile = File(
+          p.join(appTmp.path, 'slock_restore_${DateTime.now().microsecondsSinceEpoch}.tmp'),
         );
-        await sink.addStream(decryptedStream);
-      } else {
-        await sink.addStream(slockFile.openRead(headerOffset));
       }
 
-      await sink.flush();
-      await sink.close();
+      final outRaf = await stagingFile.open(mode: FileMode.write);
+      try {
+        if (formatVersion == 2 && isEncrypted) {
+          final nonceB64 = meta['nonce'] as String?;
+          if (salt.isEmpty || nonceB64 == null || nonceB64.isEmpty) {
+            throw const FormatException('Missing SLOCK_V2 salt or nonce');
+          }
+          final saltBytes = base64Decode(salt);
+          final baseNonceBytes = base64Decode(nonceB64);
+          final iterations = (meta['iter'] as int?) ?? _slockV2Pbkdf2Iterations;
+          final secretKey = await _deriveV2Key(
+            passToUse,
+            saltBytes,
+            iterations: iterations,
+          );
+
+          final raf = await slockFile.open(mode: FileMode.read);
+          try {
+            await raf.setPosition(headerOffset);
+            int chunkIndex = 0;
+            while (true) {
+              final lenHdr = await raf.read(4);
+              if (lenHdr.isEmpty) break;
+              if (lenHdr.length < 4) {
+                throw const FormatException('Truncated SLOCK_V2 chunk header');
+              }
+              final ctLen = (lenHdr[0] << 24) |
+                  (lenHdr[1] << 16) |
+                  (lenHdr[2] << 8) |
+                  lenHdr[3];
+              final ct = await raf.read(ctLen);
+              final macBytes = await raf.read(_slockV2GcmMacLength);
+              if (ct.length != ctLen || macBytes.length != _slockV2GcmMacLength) {
+                throw const FormatException('Truncated SLOCK_V2 chunk payload');
+              }
+              final box = crypto_gcm.SecretBox(
+                ct,
+                nonce: _chunkNonce(baseNonceBytes, chunkIndex),
+                mac: crypto_gcm.Mac(macBytes),
+              );
+              final plainChunk = await _aesGcm.decrypt(
+                box,
+                secretKey: secretKey,
+                aad: _chunkAad(chunkIndex),
+              );
+              await outRaf.writeFrom(plainChunk);
+              chunkIndex++;
+            }
+          } finally {
+            await raf.close();
+          }
+        } else if (isEncrypted && salt.isNotEmpty) {
+          // Legacy SLOCK_V1 read-only decryption
+          final cipherKey = _deriveCipherKey(passToUse, salt);
+          await for (final chunk in _transformStream(
+            slockFile.openRead(headerOffset),
+            cipherKey,
+          )) {
+            await outRaf.writeFrom(chunk);
+          }
+        } else {
+          await for (final chunk in slockFile.openRead(headerOffset)) {
+            await outRaf.writeFrom(chunk);
+          }
+        }
+        await outRaf.flush();
+      } finally {
+        await outRaf.close();
+      }
+
+      if (isRemovable) {
+        final bytes = await stagingFile.readAsBytes();
+        var status = await SafService.instance.writeFile(restoredPath, bytes);
+        if (status == 'needs_tree') {
+          final picked = await SafService.instance.pickTree();
+          if (picked != null) {
+            status = await SafService.instance.writeFile(restoredPath, bytes);
+          }
+        }
+        try {
+          await stagingFile.delete();
+        } catch (_) {}
+        if (status != 'ok') {
+          debugPrint('⚠️ SAF restore write failed for $restoredPath: $status');
+          return null;
+        }
+        if (deleteOriginal && await slockFile.exists()) {
+          final delStatus = await SafService.instance.deleteFile(slockFile.path);
+          if (delStatus != 'ok') {
+            debugPrint('⚠️ SAF delete failed for ${slockFile.path}: $delStatus');
+          }
+        }
+        return File(restoredPath);
+      }
 
       if (deleteOriginal && await slockFile.exists()) {
         await slockFile.delete();
@@ -529,7 +768,79 @@ class SecurityService {
       return await outputFile.rename(restoredPath);
     } catch (e) {
       debugPrint('⚠️ Error restoring slock file from header: $e');
+      if (await outputFile.exists()) {
+        try {
+          await outputFile.delete();
+        } catch (_) {}
+      }
       return null;
+    }
+  }
+
+  /// Safely migrates a legacy SLOCK_V1 file to authenticated SLOCK_V2.
+  /// Never overwrites the original file until decryption, V2 encryption,
+  /// and SHA-256 verification against the decrypted plaintext succeed.
+  Future<bool> migrateSlockV1ToV2({
+    required File slockFile,
+    required String password,
+  }) async {
+    final meta = await readSlockEmbeddedHeader(slockFile.path);
+    if (meta == null || meta['_formatVersion'] != 1) return false;
+
+    final tempDir = await getTemporaryDirectory();
+    final id = DateTime.now().microsecondsSinceEpoch;
+    final plainTmp = File(p.join(tempDir.path, 'slock_mig_plain_$id.tmp'));
+    final v2Tmp = File('${slockFile.path}.v2_mig.tmp');
+    final verifyTmp = File(p.join(tempDir.path, 'slock_mig_verify_$id.tmp'));
+
+    try {
+      // 1. Decrypt SLOCK_V1 without deleting original
+      final decrypted = await restoreSlockFileFromHeader(
+        slockFile: slockFile,
+        restoredPath: plainTmp.path,
+        password: password,
+        deleteOriginal: false,
+      );
+      if (decrypted == null || !await decrypted.exists()) return false;
+      final expectedDigest = await sha256.bind(decrypted.openRead()).first;
+
+      // 2. Encrypt plaintext copy into SLOCK_V2 temp file
+      final encrypted = await writeSlockFileWithHeader(
+        inputFile: decrypted,
+        targetPath: v2Tmp.path,
+        origExt: (meta['ext'] as String?) ?? '',
+        password: password,
+        origName: meta['name'] as String?,
+      );
+      if (encrypted == null || !await encrypted.exists()) return false;
+
+      // 3. Re-decrypt SLOCK_V2 temp file and verify SHA-256 matches
+      final verified = await restoreSlockFileFromHeader(
+        slockFile: encrypted,
+        restoredPath: verifyTmp.path,
+        password: password,
+        deleteOriginal: false,
+      );
+      if (verified == null || !await verified.exists()) return false;
+      final actualDigest = await sha256.bind(verified.openRead()).first;
+      if (actualDigest != expectedDigest) {
+        return false;
+      }
+
+      // 4. Atomically replace old SLOCK_V1 file with verified SLOCK_V2 file
+      await encrypted.rename(slockFile.path);
+      return true;
+    } catch (e) {
+      debugPrint('⚠️ SLOCK_V1 -> SLOCK_V2 migration failed: $e');
+      return false;
+    } finally {
+      for (final f in [plainTmp, v2Tmp, verifyTmp]) {
+        if (await f.exists()) {
+          try {
+            await f.delete();
+          } catch (_) {}
+        }
+      }
     }
   }
 

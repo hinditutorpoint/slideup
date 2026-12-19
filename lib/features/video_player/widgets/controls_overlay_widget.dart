@@ -16,6 +16,7 @@ import '../providers/video_player_provider.dart';
 import '../providers/pip_provider.dart';
 import '../providers/chromecast_provider.dart';
 import '../services/chromecast_service.dart';
+import '../services/storyboard_service.dart';
 import 'settings_sheet_widget.dart';
 import 'playlist_sheet_widget.dart';
 import 'chromecast_dialog_widget.dart';
@@ -1937,6 +1938,156 @@ class _ProgressBar extends StatefulWidget {
 class _ProgressBarState extends State<_ProgressBar> {
   bool _dragging = false;
   double _dragValue = 0;
+  final LayerLink _sliderLink = LayerLink();
+  OverlayEntry? _previewEntry;
+
+  @override
+  void dispose() {
+    _removePreview();
+    super.dispose();
+  }
+
+  void _showPreview() {
+    if (_previewEntry != null) {
+      _previewEntry!.markNeedsBuild();
+      return;
+    }
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) return;
+    _previewEntry = OverlayEntry(
+      builder: (ctx) => _buildPreviewOverlay(ctx),
+    );
+    overlay.insert(_previewEntry!);
+  }
+
+  void _removePreview() {
+    _previewEntry?.remove();
+    _previewEntry = null;
+  }
+
+  Widget _buildPreviewOverlay(BuildContext context) {
+    if (!mounted) return const SizedBox.shrink();
+    final videoPath = widget.playerState.currentUrl;
+    final dur = widget.playerState.duration;
+    final maxMs = dur.inMilliseconds.toDouble().clamp(1.0, double.infinity);
+    final fraction = (_dragValue / maxMs).clamp(0.0, 1.0);
+    final targetPos = Duration(milliseconds: _dragValue.toInt());
+    final storyboard = StoryboardService.instance;
+    final isLocal = storyboard.isSupportedLocalPath(videoPath);
+
+    final box = this.context.findRenderObject() as RenderBox?;
+    final sliderWidth = box?.size.width ?? 240.0;
+    const cardWidth = 168.0;
+    final rawOffsetX = fraction * sliderWidth - (cardWidth / 2);
+    final clampedOffsetX =
+        rawOffsetX.clamp(-8.0, (sliderWidth - cardWidth + 8.0).clamp(-8.0, double.infinity));
+
+    return Positioned(
+      width: cardWidth,
+      child: CompositedTransformFollower(
+        link: _sliderLink,
+        showWhenUnlinked: false,
+        targetAnchor: Alignment.topLeft,
+        followerAnchor: Alignment.bottomLeft,
+        offset: Offset(clampedOffsetX, -10),
+        child: IgnorePointer(
+          child: Material(
+            color: Colors.transparent,
+            child: ValueListenableBuilder<StoryboardTaskState>(
+              valueListenable: storyboard.stateFor(videoPath),
+              builder: (context, taskState, _) {
+                final frame = isLocal
+                    ? storyboard.getFrameForPosition(
+                        videoPath: videoPath,
+                        position: targetPos,
+                        duration: dur,
+                      )
+                    : null;
+
+                return Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.9),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.white24, width: 1),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.5),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (isLocal)
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(5),
+                          child: SizedBox(
+                            width: StoryboardService.thumbWidth.toDouble(),
+                            height: StoryboardService.thumbHeight.toDouble(),
+                            child: frame != null
+                                ? Image.memory(
+                                    frame,
+                                    fit: BoxFit.cover,
+                                    gaplessPlayback: true,
+                                  )
+                                : Container(
+                                    color: Colors.grey[900],
+                                    alignment: Alignment.center,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Colors.white54,
+                                          ),
+                                        ),
+                                        if (taskState.isRunning) ...[
+                                          const SizedBox(height: 6),
+                                          Text(
+                                            '${taskState.done}/${taskState.total}',
+                                            style: const TextStyle(
+                                              color: Colors.white54,
+                                              fontSize: 10,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                          ),
+                        ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _formatPos(targetPos),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _formatPos(Duration d) {
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return h > 0 ? '$h:$m:$s' : '$m:$s';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1951,57 +2102,67 @@ class _ProgressBarState extends State<_ProgressBar> {
           : pos.inMilliseconds.toDouble().clamp(0.0, max);
       final buffered = buf.inMilliseconds.toDouble().clamp(0.0, max);
 
-      return SliderTheme(
-        data: SliderTheme.of(context).copyWith(
-          trackHeight: 3,
-          thumbShape: RoundSliderThumbShape(
-            enabledThumbRadius: _dragging ? 8 : 6,
+      return CompositedTransformTarget(
+        link: _sliderLink,
+        child: SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 3,
+            thumbShape: RoundSliderThumbShape(
+              enabledThumbRadius: _dragging ? 8 : 6,
+            ),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+            activeTrackColor: Colors.red,
+            inactiveTrackColor: Colors.white24,
+            thumbColor: Colors.red,
+            overlayColor: Colors.red.withValues(alpha: 0.2),
           ),
-          overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-          activeTrackColor: Colors.red,
-          inactiveTrackColor: Colors.white24,
-          thumbColor: Colors.red,
-          overlayColor: Colors.red.withValues(alpha: 0.2),
-        ),
-        child: Stack(
-          children: [
-            // Buffered progress
-            SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                trackHeight: 3,
-                thumbShape: SliderComponentShape.noThumb,
-                activeTrackColor: Colors.white38,
-                inactiveTrackColor: Colors.transparent,
+          child: Stack(
+            children: [
+              // Buffered progress
+              SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 3,
+                  thumbShape: SliderComponentShape.noThumb,
+                  activeTrackColor: Colors.white38,
+                  inactiveTrackColor: Colors.transparent,
+                ),
+                child: Slider(value: buffered, max: max, onChanged: null),
               ),
-              child: Slider(value: buffered, max: max, onChanged: null),
-            ),
-            // Main slider
-            Slider(
-              value: current,
-              max: max,
-              onChangeStart: (v) {
-                widget.onInteraction();
-                setState(() {
-                  _dragging = true;
-                  _dragValue = v;
-                });
-              },
-              onChanged: (v) {
-                widget.onInteraction();
-                setState(() => _dragValue = v);
-              },
-              onChangeEnd: (v) {
-                try {
-                  widget.ref
-                      .read(videoPlayerProvider.notifier)
-                      .seek(Duration(milliseconds: v.toInt()));
-                } catch (e) {
-                  debugPrint('⚠️ Seek error: $e');
-                }
-                setState(() => _dragging = false);
-              },
-            ),
-          ],
+              // Main slider
+              Slider(
+                value: current,
+                max: max,
+                onChangeStart: (v) {
+                  widget.onInteraction();
+                  setState(() {
+                    _dragging = true;
+                    _dragValue = v;
+                  });
+                  StoryboardService.instance.ensureStoryboard(
+                    videoPath: widget.playerState.currentUrl,
+                    duration: dur,
+                  );
+                  _showPreview();
+                },
+                onChanged: (v) {
+                  widget.onInteraction();
+                  setState(() => _dragValue = v);
+                  _previewEntry?.markNeedsBuild();
+                },
+                onChangeEnd: (v) {
+                  _removePreview();
+                  try {
+                    widget.ref
+                        .read(videoPlayerProvider.notifier)
+                        .seek(Duration(milliseconds: v.toInt()));
+                  } catch (e) {
+                    debugPrint('⚠️ Seek error: $e');
+                  }
+                  setState(() => _dragging = false);
+                },
+              ),
+            ],
+          ),
         ),
       );
     } catch (e) {

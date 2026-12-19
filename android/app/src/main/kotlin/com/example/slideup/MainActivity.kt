@@ -11,12 +11,17 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.Icon
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
@@ -28,6 +33,7 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugins.GeneratedPluginRegistrant
 import cl.puntito.simple_pip_mode.PipCallbackHelper
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -41,6 +47,7 @@ class MainActivity : AudioServiceActivity() {
         private const val INTENT_STREAM_CHANNEL = "com.slideup.mediaplayer/intent_stream"
         private const val BACKGROUND_VIDEO_CHANNEL = "com.slideup.mediaplayer/background_video"
         private const val SAF_CHANNEL = "com.slideup.mediaplayer/saf"
+        private const val PDF_THUMBNAIL_CHANNEL = "com.slideup.mediaplayer/pdf_thumbnail"
         private const val SAF_TREE_REQUEST = 4001
 
         private const val PIP_ACTION_BROADCAST = "com.slideup.mediaplayer.PIP_ACTION"
@@ -108,6 +115,7 @@ class MainActivity : AudioServiceActivity() {
         setupIntentEventChannel(flutterEngine)
         setupWallpaperChannel(flutterEngine)
         setupSafChannel(flutterEngine)
+        setupPdfThumbnailChannel(flutterEngine)
         callbackHelper.configureFlutterEngine(flutterEngine)
 
         // Process launch intent
@@ -231,6 +239,91 @@ class MainActivity : AudioServiceActivity() {
                 intentSink = null
             }
         })
+    }
+
+    /* ---------------- Native PDF Thumbnail Channel ---------------- */
+
+    private fun setupPdfThumbnailChannel(flutterEngine: FlutterEngine) {
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            PDF_THUMBNAIL_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "renderPage" -> {
+                    val filePath = call.argument<String>("path")
+                    val pageIndex = call.argument<Int>("pageIndex") ?: 0
+                    val maxWidth = call.argument<Int>("width") ?: 256
+                    val maxHeight = call.argument<Int>("height") ?: 256
+                    val quality = (call.argument<Int>("quality") ?: 75).coerceIn(10, 100)
+
+                    if (filePath.isNullOrEmpty()) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+
+                    Thread {
+                        var pfd: ParcelFileDescriptor? = null
+                        var renderer: PdfRenderer? = null
+                        var page: PdfRenderer.Page? = null
+                        var bitmap: Bitmap? = null
+                        try {
+                            val file = File(filePath)
+                            if (!file.exists()) {
+                                runOnUiThread { result.success(null) }
+                                return@Thread
+                            }
+                            pfd = ParcelFileDescriptor.open(
+                                file,
+                                ParcelFileDescriptor.MODE_READ_ONLY
+                            )
+                            renderer = PdfRenderer(pfd)
+                            if (pageIndex < 0 || pageIndex >= renderer.pageCount) {
+                                runOnUiThread { result.success(null) }
+                                return@Thread
+                            }
+                            page = renderer.openPage(pageIndex)
+
+                            val srcW = page.width.coerceAtLeast(1)
+                            val srcH = page.height.coerceAtLeast(1)
+                            val scale = minOf(
+                                maxWidth.toFloat() / srcW.toFloat(),
+                                maxHeight.toFloat() / srcH.toFloat()
+                            ).coerceAtLeast(0.05f)
+                            val targetW = (srcW * scale).toInt().coerceAtLeast(1)
+                            val targetH = (srcH * scale).toInt().coerceAtLeast(1)
+
+                            bitmap = Bitmap.createBitmap(
+                                targetW,
+                                targetH,
+                                Bitmap.Config.ARGB_8888
+                            )
+                            val canvas = Canvas(bitmap)
+                            canvas.drawColor(Color.WHITE)
+                            page.render(
+                                bitmap,
+                                null,
+                                null,
+                                PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
+                            )
+
+                            val baos = ByteArrayOutputStream()
+                            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                            val jpegBytes = baos.toByteArray()
+                            runOnUiThread { result.success(jpegBytes) }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "PdfRenderer thumbnail failed for $filePath: ${e.message}")
+                            runOnUiThread { result.success(null) }
+                        } finally {
+                            try { page?.close() } catch (_: Exception) {}
+                            try { renderer?.close() } catch (_: Exception) {}
+                            try { pfd?.close() } catch (_: Exception) {}
+                            try { bitmap?.recycle() } catch (_: Exception) {}
+                        }
+                    }.start()
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     /* ---------------- Wallpaper Channel ---------------- */
@@ -424,23 +517,21 @@ class MainActivity : AudioServiceActivity() {
                                 treeUri,
                                 documentIdForPath(filePath, rootId)
                             )
-                            try {
-                                contentResolver.openOutputStream(docUri, "w")?.use { stream ->
-                                    stream.write(bytes)
-                                }
-                            } catch (e: FileNotFoundException) {
+                            val targetUri = if (safDocumentExists(docUri)) {
+                                docUri
+                            } else {
                                 val fileName = filePath.substringAfterLast('/')
                                 val ext = fileName.substringAfterLast('.', "").lowercase()
                                 val mime = MimeTypeMap.getSingleton()
                                     .getMimeTypeFromExtension(ext)
                                     ?: "application/octet-stream"
-                                val createdUri = DocumentsContract.createDocument(
+                                DocumentsContract.createDocument(
                                     contentResolver, parentUri, mime, fileName
                                 ) ?: throw IllegalStateException("SAF createDocument failed for $fileName")
-                                contentResolver.openOutputStream(createdUri, "w")?.use { stream ->
-                                    stream.write(bytes)
-                                }
                             }
+                            contentResolver.openOutputStream(targetUri, "wt")?.use { stream ->
+                                stream.write(bytes)
+                            } ?: throw IllegalStateException("SAF openOutputStream returned null for $targetUri")
                             Log.d(TAG, "📝 SAF write $filePath (${bytes.size} bytes)")
                             result.success("ok")
                         } catch (e: Exception) {

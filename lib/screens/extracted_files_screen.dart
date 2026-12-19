@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 import 'package:intl/intl.dart';
 import '../widgets/empty_state_widget.dart';
 import '../widgets/text_viewer_widget.dart';
+import '../widgets/hlv_image.dart';
 import '../core/utils/download_location_helper.dart';
 import '../models/media_file.dart';
 import '../services/file_operations_service.dart';
@@ -990,12 +991,11 @@ class _VideoThumbState extends State<_VideoThumb> {
             thumbPath != null) {
           final thumbFile = File(thumbPath);
           if (thumbFile.existsSync()) {
-            return Image.file(
-              thumbFile,
+            return HlvImage(
+              filePath: thumbPath,
               fit: BoxFit.cover,
               width: double.infinity,
               height: double.infinity,
-              gaplessPlayback: true,
               errorBuilder: (_, __, ___) =>
                   Icon(widget.info.icon, color: widget.info.color),
             );

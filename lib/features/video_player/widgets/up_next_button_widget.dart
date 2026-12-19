@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/player_media.dart';
 import '../providers/video_player_provider.dart';
 import '../../../services/thumbnail_service.dart';
+import '../../../widgets/hlv_image.dart';
 
 /// YouTube-style "Up Next" button: the next item's thumbnail inside a rounded
 /// pill with a 10-second circular countdown ring. Tap to skip to the next
@@ -164,8 +164,8 @@ class _UpNextButtonWidgetState extends ConsumerState<UpNextButtonWidget> {
           errorBuilder: (_, __, ___) => _buildPlaceholder(),
         );
       }
-      return Image.file(
-        File(path),
+      return HlvImage(
+        filePath: path,
         fit: BoxFit.cover,
         errorBuilder: (_, __, ___) => _buildPlaceholder(),
       );
