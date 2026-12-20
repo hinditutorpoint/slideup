@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:media_kit/media_kit.dart' show VideoTrack;
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../models/player_media.dart';
@@ -20,6 +21,96 @@ import 'thumbnail_preview_widget.dart';
 import 'network_clock_overlay_widget.dart';
 import 'resume_prompt_overlay_widget.dart';
 import 'skip_intro_prompt_overlay_widget.dart';
+
+/// Fields of [VideoPlayerState] that affect [VideoPlayerWidget]'s rendering.
+///
+/// Watching the whole provider rebuilds the entire player stack on every
+/// playback position tick; selecting this record keeps rebuilds tied to
+/// actual visual changes. Position/duration are handled separately for the
+/// Up Next countdown.
+typedef _PlayerView = ({
+  bool hasError,
+  String? errorMessage,
+  bool isLoading,
+  bool isBuffering,
+  bool showControls,
+  bool isLocked,
+  bool showSeekPreview,
+  bool isSeekingHorizontally,
+  Uint8List? seekPreviewThumbnail,
+  Duration? seekPreviewPosition,
+  int accumulatedSeekSeconds,
+  String currentUrl,
+  bool showResumePrompt,
+  Duration? resumePosition,
+  bool showSkipIntroPrompt,
+  Duration? skipIntroPosition,
+  bool showSeekIndicator,
+  SeekDirection seekDirection,
+  int seekSeconds,
+  bool showBrightnessIndicator,
+  double brightness,
+  bool showVolumeIndicator,
+  double volume,
+  bool showSpeedIndicator,
+  bool is2xSpeed,
+  VideoFit videoFit,
+  bool isFlippedHorizontally,
+  bool isFlippedVertically,
+  VideoTrack? currentVideoTrack,
+  String currentTitle,
+});
+
+_PlayerView _playerViewOf(VideoPlayerState s) => (
+      hasError: s.hasError,
+      errorMessage: s.errorMessage,
+      isLoading: s.isLoading,
+      isBuffering: s.isBuffering,
+      showControls: s.showControls,
+      isLocked: s.isLocked,
+      showSeekPreview: s.showSeekPreview,
+      isSeekingHorizontally: s.isSeekingHorizontally,
+      seekPreviewThumbnail: s.seekPreviewThumbnail,
+      seekPreviewPosition: s.seekPreviewPosition,
+      accumulatedSeekSeconds: s.accumulatedSeekSeconds,
+      currentUrl: s.currentUrl,
+      showResumePrompt: s.showResumePrompt,
+      resumePosition: s.resumePosition,
+      showSkipIntroPrompt: s.showSkipIntroPrompt,
+      skipIntroPosition: s.skipIntroPosition,
+      showSeekIndicator: s.showSeekIndicator,
+      seekDirection: s.seekDirection,
+      seekSeconds: s.seekSeconds,
+      showBrightnessIndicator: s.showBrightnessIndicator,
+      brightness: s.brightness,
+      showVolumeIndicator: s.showVolumeIndicator,
+      volume: s.volume,
+      showSpeedIndicator: s.showSpeedIndicator,
+      is2xSpeed: s.is2xSpeed,
+      videoFit: s.videoFit,
+      isFlippedHorizontally: s.isFlippedHorizontally,
+      isFlippedVertically: s.isFlippedVertically,
+      currentVideoTrack: s.currentVideoTrack,
+      currentTitle: s.currentTitle,
+    );
+
+/// Up Next progress: 1.0 at [leadSeconds] before the end, 0.0 when hidden.
+double _upNextProgressFor(
+  VideoPlayerState s,
+  int leadSeconds,
+  int playlistLength,
+) {
+  if (!s.canPlayNext) return 0;
+  if (s.showControls && !s.isLocked) return 0;
+  if (s.currentIndex + 1 >= playlistLength) return 0;
+  if (s.duration <= Duration.zero) return 0;
+  final remaining = s.duration - s.position;
+  final lead = Duration(seconds: leadSeconds);
+  if (remaining > lead || remaining <= Duration.zero) return 0;
+  final leadMs = leadSeconds * 1000;
+  if (leadMs <= 0) return 0;
+  return (remaining.inMilliseconds / leadMs).clamp(0.0, 1.0);
+}
 
 class VideoPlayerWidget extends ConsumerStatefulWidget {
   final PlayerPlaylist playlist;
@@ -286,10 +377,6 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
   // ✅ HELPER
   // ═══════════════════════════════════════════════════════
 
-  bool _hasAnyError(VideoPlayerState playerState) {
-    return _hasError || playerState.hasError;
-  }
-
   bool _canShowPlayer() {
     if (_isDisposed || _isExiting) return false;
 
@@ -308,14 +395,30 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
       return const Scaffold(backgroundColor: Colors.black);
     }
 
-    final playerState = ref.watch(videoPlayerProvider);
+    // Watch a compact projection of the state instead of the whole provider:
+    // position ticks (several per second) no longer rebuild the player stack.
+    final view = ref.watch(videoPlayerProvider.select(_playerViewOf));
+    final upNextLeadSeconds = ref.watch(
+      settingsProvider.select((s) => s.upNextLeadSeconds),
+    );
+    final upNextProgress = ref.watch(
+      videoPlayerProvider.select(
+        (s) => _upNextProgressFor(
+          s,
+          upNextLeadSeconds,
+          widget.playlist.items.length,
+        ),
+      ),
+    );
+    // Read the full state once per build for everything not in _PlayerView.
+    final playerState = ref.read(videoPlayerProvider);
     final pipState = ref.watch(pipProvider);
 
     if (pipState.isActive) {
       return const SizedBox.shrink();
     }
 
-    final hasAnyError = _hasAnyError(playerState);
+    final hasAnyError = _hasError || view.hasError;
     final isReady = _canShowPlayer() && !hasAnyError;
 
     return PopScope(
@@ -411,12 +514,12 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
             // exists. Placed above the locked overlay so it stays tappable.
             if (isReady &&
                 !pipState.isNativeActive &&
-                _shouldShowUpNext(playerState) &&
+                upNextProgress > 0 &&
                 ref.watch(settingsProvider).showUpNextButton)
               UpNextButtonWidget(
                 nextMedia:
                     widget.playlist.items[playerState.currentIndex + 1],
-                progress: _upNextProgress(playerState),
+                progress: upNextProgress,
                 // Right side always; when locked, sit left of the lock button.
                 rightOffset: playerState.isLocked ? 76 : 16,
               ),
@@ -972,33 +1075,6 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
     if (!mounted) return;
     _swipeReturnController.stop();
     setState(() => _swipeDy = 0);
-  }
-
-  /// "Up Next" shows only when a next item exists AND controls are hidden or
-  /// locked AND the current video is within the configured lead time before the
-  /// end (default 10s).
-  bool _shouldShowUpNext(VideoPlayerState playerState) {
-    if (!playerState.canPlayNext) return false;
-    if (playerState.showControls && !playerState.isLocked) return false;
-    final nextIndex = playerState.currentIndex + 1;
-    if (nextIndex >= widget.playlist.items.length) return false;
-    if (playerState.duration <= Duration.zero) return false;
-    final remaining = playerState.duration - playerState.position;
-    final lead = Duration(
-      seconds: ref.read(settingsProvider).upNextLeadSeconds,
-    );
-    if (remaining > lead || remaining <= Duration.zero) {
-      return false;
-    }
-    return true;
-  }
-
-  double _upNextProgress(VideoPlayerState playerState) {
-    final remaining = playerState.duration - playerState.position;
-    final leadMs =
-        (ref.read(settingsProvider).upNextLeadSeconds * 1000).toDouble();
-    if (leadMs <= 0) return 0.0;
-    return (remaining.inMilliseconds / leadMs).clamp(0.0, 1.0);
   }
 
   void _handleScaleStart() {

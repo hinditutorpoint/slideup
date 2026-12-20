@@ -18,6 +18,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.graphics.pdf.PdfRenderer
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -31,7 +32,6 @@ import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
-import io.flutter.plugins.GeneratedPluginRegistrant
 import cl.puntito.simple_pip_mode.PipCallbackHelper
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -103,11 +103,9 @@ class MainActivity : AudioServiceActivity() {
     private var pipAutoEnterEnabled = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        // IMPORTANT: Explicitly register all plugins, including Workmanager
-        GeneratedPluginRegistrant.registerWith(flutterEngine)
-
-        // If you want, you can still call super afterwards,
-        // but the key part is the GeneratedPluginRegistrant line above.
+        // super.configureFlutterEngine automatically registers all plugins once.
+        // Calling GeneratedPluginRegistrant.registerWith here registered every
+        // plugin twice and slowed down cold start.
         super.configureFlutterEngine(flutterEngine)
 
         setupBackgroundVideoChannel(flutterEngine)
@@ -574,6 +572,26 @@ class MainActivity : AudioServiceActivity() {
                             Log.e(TAG, "Failed to open storage settings", e2)
                             result.error("SETTINGS_ERROR", e2.message, null)
                         }
+                    }
+                }
+                // Notifies the media scanner that a file was written, so
+                // it appears in the gallery / file managers immediately.
+                "scanFile" -> {
+                    val filePath = call.argument<String>("path")
+                    if (filePath == null) {
+                        result.error("INVALID_PATH", "File path is null", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        MediaScannerConnection.scanFile(
+                            applicationContext,
+                            arrayOf(filePath),
+                            null
+                        ) { _, _ -> }
+                        result.success("ok")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Media scan failed for $filePath", e)
+                        result.error("SCAN_ERROR", e.message, null)
                     }
                 }
                 else -> result.notImplemented()

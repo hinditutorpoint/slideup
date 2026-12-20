@@ -8,7 +8,18 @@ class TimelineRuler extends StatelessWidget {
       // An unbounded width would make clamp() return infinity and blow up
       // SizedBox/Size; fall back to the viewport width in that case.
       final minWidth = constraints.hasBoundedWidth ? constraints.maxWidth : 0.0;
-      return SingleChildScrollView(scrollDirection: Axis.horizontal, physics: const ClampingScrollPhysics(), child: SizedBox(width: width.clamp(minWidth,double.infinity), height: 28, child: CustomPaint(painter: _RulerPainter(duration,pixelsPerSecond,Theme.of(context)), size: Size(width,28))));
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const ClampingScrollPhysics(),
+        child: SizedBox(
+          width: width.clamp(minWidth, double.infinity),
+          height: 20,
+          child: CustomPaint(
+            painter: _RulerPainter(duration, pixelsPerSecond, Theme.of(context)),
+            size: Size(width, 20),
+          ),
+        ),
+      );
     });
   }
 }
@@ -22,8 +33,8 @@ class _RulerPainter extends CustomPainter {
     for(int s=0; s<= duration.inSeconds; s++){
       final x = s * pps;
       final isMajor = s % 5==0;
-      canvas.drawLine(Offset(x, isMajor?0:8), Offset(x, size.height), isMajor?major:minor);
-      if(isMajor){ textPainter.text=TextSpan(text: '${s}s', style: TextStyle(fontSize: 9, color: theme.textTheme.bodySmall?.color)); textPainter.layout(); textPainter.paint(canvas, Offset(x+2,2));}
+      canvas.drawLine(Offset(x, isMajor?0:9), Offset(x, size.height), isMajor?major:minor);
+      if(isMajor){ textPainter.text=TextSpan(text: '${s}s', style: TextStyle(fontSize: 8.5, color: theme.textTheme.bodySmall?.color)); textPainter.layout(); textPainter.paint(canvas, Offset(x+2,0));}
     }
   }
   @override bool shouldRepaint(covariant CustomPainter old)=>true;

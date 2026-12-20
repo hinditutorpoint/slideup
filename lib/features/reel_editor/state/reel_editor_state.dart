@@ -71,8 +71,28 @@ class ExportState {
   final String? message;
   final String? outputPath;
   final String? error;
-  const ExportState({this.status = ExportStatus.idle, this.progress = 0, this.message, this.outputPath, this.error});
+  /// Output position already encoded, and the full output duration.
+  final Duration processed;
+  final Duration total;
+  /// FFmpeg processing speed as a multiple of realtime (0 = unknown).
+  final double speed;
+  /// Estimated time remaining, when FFmpeg reports a usable speed.
+  final Duration? eta;
+  const ExportState({
+    this.status = ExportStatus.idle,
+    this.progress = 0,
+    this.message,
+    this.outputPath,
+    this.error,
+    this.processed = Duration.zero,
+    this.total = Duration.zero,
+    this.speed = 0,
+    this.eta,
+  });
   bool get isExporting => status == ExportStatus.exporting;
+  /// True from the moment an export is requested until its session ends.
+  bool get isActive =>
+      status == ExportStatus.exporting || status == ExportStatus.preparing;
 }
 
 enum EditorTool { none, trim, text, sticker, audio, filter, speed, crop }

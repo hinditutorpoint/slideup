@@ -132,7 +132,7 @@ class _MusicTabState extends State<MusicTab>
 
       if (mounted) {
         setState(() {
-          _tracks = tracks;
+          _tracks = _mergeDownloadedState(tracks);
           _isLoading = false;
         });
       }
@@ -150,10 +150,30 @@ class _MusicTabState extends State<MusicTab>
   Future<void> _loadDownloadedTracks() async {
     try {
       final downloaded = await _apiService.getDownloadedMusic();
-      if (mounted) setState(() => _downloadedTracks = downloaded);
+      if (mounted) {
+        setState(() {
+          _downloadedTracks = downloaded;
+          _tracks = _mergeDownloadedState(_tracks);
+        });
+      }
     } catch (e) {
       debugPrint('❌ Load downloaded error: $e');
     }
+  }
+
+  List<MusicTrack> _mergeDownloadedState(List<MusicTrack> tracks) {
+    final byId = <String, String>{
+      for (final d in _downloadedTracks)
+        if (d.localPath != null && d.localPath!.isNotEmpty) d.id: d.localPath!,
+    };
+    if (byId.isEmpty) return tracks;
+    return tracks.map((t) {
+      final localPath = byId[t.id];
+      if (localPath != null) {
+        return t.copyWith(localPath: localPath, isDownloaded: true);
+      }
+      return t;
+    }).toList();
   }
 
   @override
@@ -427,7 +447,7 @@ class _MusicTabState extends State<MusicTab>
       color: Colors.red,
       child: ListView.builder(
         controller: _scrollController,
-        padding: EdgeInsets.symmetric(horizontal: isCompact ? 10 : 12),
+        padding: EdgeInsets.fromLTRB(isCompact ? 10 : 12, 8, isCompact ? 10 : 12, 8),
         itemCount: _tracks.length,
         itemBuilder: (context, index) {
           try {
@@ -478,7 +498,7 @@ class _MusicTabState extends State<MusicTab>
     }
 
     return ListView.builder(
-      padding: EdgeInsets.symmetric(horizontal: isCompact ? 10 : 12),
+      padding: EdgeInsets.fromLTRB(isCompact ? 10 : 12, 8, isCompact ? 10 : 12, 8),
       itemCount: filtered.length,
       itemBuilder: (context, index) {
         try {
@@ -504,7 +524,7 @@ class _MusicTabState extends State<MusicTab>
     final progress = _downloadProgress[track.id] ?? 0;
 
     return Container(
-      margin: EdgeInsets.only(bottom: isCompact ? 8 : 10),
+      margin: const EdgeInsets.only(bottom: 6),
       decoration: BoxDecoration(
         color: isCurrentTrack
             ? Colors.red.withValues(alpha: 0.1)
@@ -523,17 +543,19 @@ class _MusicTabState extends State<MusicTab>
           onLongPress: () => _showTrackActions(track, isDownloadedView),
           borderRadius: BorderRadius.circular(10),
           child: Padding(
-            padding: EdgeInsets.all(isCompact ? 10 : 12),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
             child: Row(
               children: [
                 // Album art
                 _buildAlbumArt(track, isCurrentTrack, isCompact),
-                SizedBox(width: isCompact ? 10 : 12),
+                const SizedBox(width: 8),
 
                 // Info
                 Expanded(
                   child: _buildTrackInfo(track, isCurrentTrack, isCompact),
                 ),
+
+                const SizedBox(width: 6),
 
                 // Actions
                 _buildActions(track, isDownloading, progress, isCompact),
@@ -546,13 +568,13 @@ class _MusicTabState extends State<MusicTab>
   }
 
   Widget _buildAlbumArt(MusicTrack track, bool isCurrentTrack, bool isCompact) {
-    final size = isCompact ? 48.0 : 56.0;
+    const size = 40.0;
 
     return Stack(
       alignment: Alignment.center,
       children: [
         ClipRRect(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(6),
           child: track.albumArt != null && track.albumArt!.isNotEmpty
               ? CachedNetworkImage(
                   imageUrl: track.albumArt!,
@@ -565,15 +587,15 @@ class _MusicTabState extends State<MusicTab>
               : _albumPlaceholder(size),
         ),
         Container(
-          width: isCompact ? 26 : 30,
-          height: isCompact ? 26 : 30,
+          width: 22,
+          height: 22,
           decoration: const BoxDecoration(
             color: Colors.black54,
             shape: BoxShape.circle,
           ),
           child: _loadingPreviewTrackId == track.id
               ? Padding(
-                  padding: const EdgeInsets.all(6),
+                  padding: const EdgeInsets.all(5),
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
                     color: Colors.purpleAccent.shade100,
@@ -582,7 +604,7 @@ class _MusicTabState extends State<MusicTab>
               : Icon(
                   isCurrentTrack && _isPlaying ? Icons.pause : Icons.play_arrow,
                   color: Colors.white,
-                  size: isCompact ? 14 : 16,
+                  size: 13,
                 ),
         ),
       ],
@@ -605,80 +627,48 @@ class _MusicTabState extends State<MusicTab>
   ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
         Text(
           track.title,
-          style: TextStyle(
+          style: const TextStyle(
             color: Colors.white,
-            fontSize: isCompact ? 13 : 14,
+            fontSize: 12.5,
             fontWeight: FontWeight.w500,
           ),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
-        SizedBox(height: isCompact ? 2 : 4),
-        Text(
-          track.artist,
-          style: TextStyle(
-            color: Colors.grey[500],
-            fontSize: isCompact ? 11 : 12,
-          ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        SizedBox(height: isCompact ? 2 : 4),
+        const SizedBox(height: 2),
         Row(
           children: [
-            Text(
-              _formatDuration(track.duration),
-              style: TextStyle(
-                color: Colors.grey[600],
-                fontSize: isCompact ? 10 : 11,
+            Flexible(
+              child: Text(
+                track.artist,
+                style: TextStyle(color: Colors.grey[500], fontSize: 10.5),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
+            Text(
+              ' · ${_formatDuration(track.duration)}',
+              style: TextStyle(color: Colors.grey[600], fontSize: 10),
+            ),
             if (track.downloads > 0) ...[
-              const SizedBox(width: 8),
-              Icon(Icons.download, size: 10, color: Colors.grey[600]),
-              const SizedBox(width: 2),
+              const SizedBox(width: 6),
+              Icon(Icons.download, size: 9, color: Colors.grey[600]),
+              const SizedBox(width: 1),
               Text(
                 _formatNumber(track.downloads),
-                style: TextStyle(
-                  color: Colors.grey[600],
-                  fontSize: isCompact ? 9 : 10,
-                ),
+                style: TextStyle(color: Colors.grey[600], fontSize: 9),
               ),
             ],
           ],
         ),
-        // Tags
-        if (track.tags.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Wrap(
-              spacing: 4,
-              runSpacing: 2,
-              children: track.tags.take(3).map((tag) {
-                return Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    tag,
-                    style: TextStyle(color: Colors.grey[500], fontSize: 9),
-                  ),
-                );
-              }).toList(),
-            ),
-          ),
         // Progress bar
         if (isCurrentTrack && _isPlaying)
           Padding(
-            padding: const EdgeInsets.only(top: 6),
+            padding: const EdgeInsets.only(top: 4),
             child: LinearProgressIndicator(
               value: track.duration.inMilliseconds > 0
                   ? (_currentPosition.inMilliseconds /
@@ -700,75 +690,51 @@ class _MusicTabState extends State<MusicTab>
     double progress,
     bool isCompact,
   ) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (isDownloading)
-          SizedBox(
-            width: isCompact ? 32 : 36,
-            height: isCompact ? 32 : 36,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                CircularProgressIndicator(
-                  value: progress,
-                  strokeWidth: 2,
-                  color: Colors.red,
-                ),
-                Text(
-                  '${(progress * 100).toInt()}',
-                  style: const TextStyle(color: Colors.white, fontSize: 8),
-                ),
-              ],
-            ),
-          )
-        else if (track.isDownloaded)
-          IconButton(
-            onPressed: () => _useTrack(track),
-            icon: Icon(
-              Icons.check_circle,
-              color: Colors.green,
-              size: isCompact ? 22 : 24,
-            ),
-            tooltip: 'Use',
-            padding: EdgeInsets.zero,
-            constraints: BoxConstraints(
-              minWidth: isCompact ? 32 : 36,
-              minHeight: isCompact ? 32 : 36,
-            ),
-          )
-        else
-          IconButton(
-            onPressed: () => _downloadTrack(track),
-            icon: Icon(
-              Icons.download,
-              color: Colors.white70,
-              size: isCompact ? 20 : 22,
-            ),
-            tooltip: 'Download',
-            padding: EdgeInsets.zero,
-            constraints: BoxConstraints(
-              minWidth: isCompact ? 32 : 36,
-              minHeight: isCompact ? 32 : 36,
-            ),
-          ),
-
-        if (track.isDownloaded)
-          IconButton(
-            onPressed: () => _useTrack(track),
-            icon: Icon(
-              Icons.add_circle_outline,
+    if (isDownloading) {
+      return SizedBox(
+        width: 28,
+        height: 28,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            CircularProgressIndicator(
+              value: progress,
+              strokeWidth: 2,
               color: Colors.red,
-              size: isCompact ? 20 : 22,
             ),
-            tooltip: 'Add',
-            padding: EdgeInsets.zero,
-            constraints: BoxConstraints(
-              minWidth: isCompact ? 32 : 36,
-              minHeight: isCompact ? 32 : 36,
+            Text(
+              '${(progress * 100).toInt()}',
+              style: const TextStyle(color: Colors.white, fontSize: 8),
             ),
-          ),
-      ],
+          ],
+        ),
+      );
+    }
+
+    if (track.isDownloaded) {
+      return IconButton(
+        onPressed: () => _useTrack(track),
+        icon: const Icon(
+          Icons.check_circle,
+          color: Colors.green,
+          size: 20,
+        ),
+        tooltip: 'Add',
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+      );
+    }
+
+    return IconButton(
+      onPressed: () => _downloadTrack(track),
+      icon: const Icon(
+        Icons.download,
+        color: Colors.white70,
+        size: 19,
+      ),
+      tooltip: 'Download',
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
     );
   }
 

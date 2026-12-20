@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:just_audio/just_audio.dart';
 import 'package:video_player/video_player.dart';
 import '../core/validation/numeric_guard.dart';
 import '../models/reel_project.dart';
@@ -18,7 +19,16 @@ class PreviewEngine extends ChangeNotifier {
   int _activeIndex = -1;
   String? _activePath;
   bool _muted = false;
+  bool _isPlaying = false;
   Duration _lastNotified = Duration.zero;
+
+  // Separate audio-track players layered in sync with the video player.
+  // Each player disables audio focus / interruption handling so video audio
+  // and multiple ReelAudioTracks play simultaneously.
+  final Map<String, AudioPlayer> _audioPlayers = {};
+  final Map<String, String> _audioPlayerPaths = {};
+  final Set<String> _audioPlaying = {};
+  bool _audioSyncing = false;
 
   /// Fired whenever the underlying player advances, with the corresponding
   /// *timeline* position (not the raw source position). This replaces the old
@@ -55,6 +65,7 @@ class PreviewEngine extends ChangeNotifier {
         p.videoTracks[_activeIndex].sourcePath != _activePath) {
       _activeIndex = -1;
     }
+    unawaited(_syncAudioTracks(_lastNotified));
   }
 
   int _clipIndexAt(Duration timelinePos) {
@@ -94,13 +105,23 @@ class PreviewEngine extends ChangeNotifier {
     var src = clip.trimStart + sourceOffset;
     if (src < clip.trimStart) src = clip.trimStart;
     if (src > clip.trimEnd) src = clip.trimEnd;
+    _lastNotified = timelinePos;
     await seekTo(src);
     await _applyClipVolume(clip);
+    await _applyClipSpeed(clip);
+    unawaited(_syncAudioTracks(timelinePos, forceSeek: true));
   }
 
   /// Apply a clip's volume while honouring the global mute switch.
   Future<void> _applyClipVolume(ReelVideoTrack clip) async {
     await setVolume(_muted || clip.mute ? 0 : clip.volume);
+  }
+
+  /// Keep real playback in sync with the clip speed so the playhead mapping
+  /// in [_controllerTick] (source time / speed) stays correct while playing.
+  Future<void> _applyClipSpeed(ReelVideoTrack clip) async {
+    final speed = NumericGuard.sanitizeSpeed(clip.speed);
+    await _platform((c) => c.setPlaybackSpeed(speed).catchError((Object _) {}));
   }
 
   /// Global mute control from the playback bar. Re-applies to whichever clip
@@ -109,6 +130,7 @@ class PreviewEngine extends ChangeNotifier {
     _muted = muted;
     final clip = activeClip;
     if (clip != null) await _applyClipVolume(clip);
+    unawaited(_syncAudioTracks(_lastNotified));
   }
 
   /// Map the controller's raw source time back to project timeline time so the
@@ -126,13 +148,24 @@ class PreviewEngine extends ChangeNotifier {
     var pos = clip.startTime + local;
     final total = _project?.computedDuration ?? pos;
     if (pos > total) pos = total;
+    final playing = c.value.isPlaying && pos < total;
+    if (_isPlaying != playing) {
+      _isPlaying = playing;
+      if (!playing) {
+        unawaited(_pauseAllAudio());
+      } else {
+        unawaited(_syncAudioTracks(pos, forceSeek: true));
+      }
+    }
     // Throttle to ~10 updates/sec; video_player notifies far more often.
     if (pos >= total) {
       _lastNotified = pos;
       onPositionChanged?.call(pos);
+      unawaited(_pauseAllAudio());
     } else if ((pos - _lastNotified).inMilliseconds.abs() >= 80) {
       _lastNotified = pos;
       onPositionChanged?.call(pos);
+      unawaited(_syncAudioTracks(pos));
     }
   }
 
@@ -153,7 +186,10 @@ class PreviewEngine extends ChangeNotifier {
       final stat = await file.stat();
       if (stat.size == 0) throw Exception('Zero-byte file');
     }
-    final c = VideoPlayerController.file(file);
+    final c = VideoPlayerController.file(
+      file,
+      videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+    );
     _controller = c;
     try {
       await c.initialize();
@@ -174,6 +210,12 @@ class PreviewEngine extends ChangeNotifier {
     _activeIndex = index;
     _activePath = path;
     _lastNotified = Duration.zero;
+    final project = _project;
+    if (index >= 0 &&
+        project != null &&
+        index < project.videoTracks.length) {
+      await _applyClipSpeed(project.videoTracks[index]);
+    }
     try {
       await c.setLooping(false);
     } catch (_) {}
@@ -214,11 +256,162 @@ class PreviewEngine extends ChangeNotifier {
   }
 
   Future<void> play() async {
+    _isPlaying = true;
     await _platform((c) => c.play().catchError((Object _) {}));
+    unawaited(_syncAudioTracks(_lastNotified, forceSeek: true));
   }
 
   Future<void> pause() async {
+    _isPlaying = false;
     await _platform((c) => c.pause().catchError((Object _) {}));
+    await _pauseAllAudio();
+  }
+
+  Future<void> _syncAudioTracks(
+    Duration timelinePos, {
+    bool forceSeek = false,
+  }) async {
+    if (_audioSyncing || _disposed) return;
+    _audioSyncing = true;
+    try {
+      final tracks = _project?.audioTracks ?? const <ReelAudioTrack>[];
+      final activeIds = <String>{};
+
+      for (final a in tracks) {
+        activeIds.add(a.id);
+        final dur =
+            a.trimEnd > a.trimStart ? a.trimEnd - a.trimStart : Duration.zero;
+        final local = timelinePos - a.startTime;
+        final shouldPlay = _isPlaying &&
+            dur > Duration.zero &&
+            local >= Duration.zero &&
+            local < dur;
+
+        if (!shouldPlay) {
+          if (_audioPlaying.remove(a.id)) {
+            final p = _audioPlayers[a.id];
+            if (p != null) {
+              try {
+                await p.pause();
+              } catch (_) {}
+            }
+          }
+          continue;
+        }
+
+        final player = await _ensureAudioPlayer(a.id, a.sourcePath);
+        if (player == null || _disposed) continue;
+
+        var src = a.trimStart + local;
+        if (src < a.trimStart) src = a.trimStart;
+        if (src > a.trimEnd) src = a.trimEnd;
+
+        final vol = (_muted || a.mute)
+            ? 0.0
+            : NumericGuard.sanitizeVolume(a.volume).clamp(0.0, 1.0);
+        try {
+          await player.setVolume(vol);
+        } catch (_) {}
+
+        if (!_audioPlaying.contains(a.id)) {
+          try {
+            await player.seek(src);
+            unawaited(player.play().catchError((Object _) {}));
+            _audioPlaying.add(a.id);
+          } catch (e) {
+            debugPrint('Preview audio play failed (${a.sourcePath}): $e');
+          }
+        } else if (forceSeek ||
+            (player.position - src).abs() >
+                const Duration(milliseconds: 350)) {
+          try {
+            await player.seek(src);
+          } catch (_) {}
+        }
+      }
+
+      // Dispose players whose tracks were removed from the project.
+      for (final id in _audioPlayers.keys.toSet().difference(activeIds)) {
+        final p = _audioPlayers.remove(id);
+        _audioPlayerPaths.remove(id);
+        _audioPlaying.remove(id);
+        if (p != null) {
+          try {
+            await p.dispose();
+          } catch (_) {}
+        }
+      }
+    } finally {
+      _audioSyncing = false;
+    }
+  }
+
+  Future<AudioPlayer?> _ensureAudioPlayer(String id, String path) async {
+    if (path.isEmpty || _disposed) return null;
+    final file = File(path);
+    if (!await file.exists()) return null;
+
+    var p = _audioPlayers[id];
+    if (p != null && _audioPlayerPaths[id] != path) {
+      try {
+        await p.setAudioSource(AudioSource.file(path));
+        _audioPlayerPaths[id] = path;
+      } catch (e) {
+        debugPrint('Preview audio update failed ($path): $e');
+        return null;
+      }
+    }
+    if (p == null) {
+      final created = AudioPlayer(
+        handleInterruptions: false,
+        androidApplyAudioAttributes: false,
+      );
+      _audioPlayers[id] = created;
+      try {
+        await created.setAudioSource(AudioSource.file(path));
+        _audioPlayerPaths[id] = path;
+      } catch (e) {
+        debugPrint('Preview audio load failed ($path): $e');
+        if (identical(_audioPlayers[id], created)) {
+          _audioPlayers.remove(id);
+          _audioPlayerPaths.remove(id);
+          _audioPlaying.remove(id);
+        }
+        try {
+          await created.dispose();
+        } catch (_) {}
+        return null;
+      }
+      if (_disposed) {
+        try {
+          await created.dispose();
+        } catch (_) {}
+        return null;
+      }
+      p = created;
+    }
+    return p;
+  }
+
+  Future<void> _pauseAllAudio() async {
+    _audioPlaying.clear();
+    for (final p in _audioPlayers.values) {
+      try {
+        await p.pause();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _disposeAudioPlayers() async {
+    _audioPlaying.clear();
+    final players = _audioPlayers.values.toList();
+    _audioPlayers.clear();
+    _audioPlayerPaths.clear();
+    for (final p in players) {
+      try {
+        await p.dispose();
+      } catch (_) {}
+    }
   }
 
   Future<void> _disposeController() async {
@@ -239,6 +432,7 @@ class PreviewEngine extends ChangeNotifier {
   Future<void> dispose() async {
     _disposed = true;
     _opId++;
+    await _disposeAudioPlayers();
     await _disposeController();
     super.dispose();
   }

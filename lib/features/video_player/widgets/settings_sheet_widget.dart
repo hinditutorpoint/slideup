@@ -389,23 +389,27 @@ class SettingsSheetWidget extends ConsumerWidget {
         debugPrint('   - ID: ${track.id}, Lang: ${track.language}');
       }
 
+      // Capture the navigator's context BEFORE popping so the follow-up sheet
+      // and snackbar still have a mounted context.
+      final navContext = Navigator.of(context, rootNavigator: true).context;
+
       // Close current sheet
       _safePopContext(context);
 
       if (validTracks.isEmpty) {
         Future.delayed(const Duration(milliseconds: 100), () {
-          if (!context.mounted) return;
-          _showMessage(context, 'No audio tracks available', Colors.blue);
+          if (!navContext.mounted) return;
+          _showMessage(navContext, 'No audio tracks available', Colors.blue);
         });
         return;
       }
 
       // Show audio selector after delay
       Future.delayed(const Duration(milliseconds: 250), () {
-        if (!context.mounted) return;
+        if (!navContext.mounted) return;
         try {
           _safeShowBottomSheet(
-            context: context,
+            context: navContext,
             builder: (sheetContext) => _AudioTrackSelectorSheet(
               tracks: validTracks,
               currentTrackId: currentTrackId,
@@ -414,8 +418,8 @@ class SettingsSheetWidget extends ConsumerWidget {
                 _safeExecute(() async {
                   debugPrint('🎵 Setting audio track: ${track.id}');
                   await notifier.setAudioTrack(track);
-                  if (!context.mounted) return;
-                  _showMessage(context, 'Audio track changed', Colors.green);
+                  if (!navContext.mounted) return;
+                  _showMessage(navContext, 'Audio track changed', Colors.green);
                 });
               },
             ),
@@ -554,23 +558,27 @@ class SettingsSheetWidget extends ConsumerWidget {
         debugPrint('   - ID: ${track.id}, ${track.w}x${track.h}');
       }
 
+      // Capture the navigator's context BEFORE popping so the follow-up sheet
+      // and snackbar still have a mounted context.
+      final navContext = Navigator.of(context, rootNavigator: true).context;
+
       // Close current sheet
       _safePopContext(context);
 
       if (validTracks.isEmpty) {
         Future.delayed(const Duration(milliseconds: 100), () {
-          if (!context.mounted) return;
-          _showMessage(context, 'No quality options available', Colors.blue);
+          if (!navContext.mounted) return;
+          _showMessage(navContext, 'No quality options available', Colors.blue);
         });
         return;
       }
 
       // Show quality selector after delay
       Future.delayed(const Duration(milliseconds: 250), () {
-        if (!context.mounted) return;
+        if (!navContext.mounted) return;
         try {
           _safeShowBottomSheet(
-            context: context,
+            context: navContext,
             builder: (sheetContext) => _QualitySelectorSheet(
               tracks: validTracks,
               currentTrackId: currentTrackId,
@@ -579,8 +587,8 @@ class SettingsSheetWidget extends ConsumerWidget {
                 _safeExecute(() async {
                   debugPrint('🎬 Setting video track: ${track.id}');
                   await notifier.setVideoTrack(track);
-                  if (!context.mounted) return;
-                  _showMessage(context, 'Quality changed', Colors.green);
+                  if (!navContext.mounted) return;
+                  _showMessage(navContext, 'Quality changed', Colors.green);
                 });
               },
             ),

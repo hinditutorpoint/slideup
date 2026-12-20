@@ -113,6 +113,21 @@ class SafService {
     }
   }
 
+  /// Asks the OS media scanner to index [filePath] so the file shows up in the
+  /// gallery and other MediaStore consumers right away.
+  Future<bool> scanFile(String filePath) async {
+    if (!_isAndroid) return false;
+    try {
+      final result = await _channel.invokeMethod<String>('scanFile', {
+        'path': filePath,
+      });
+      return result == 'ok';
+    } catch (e) {
+      debugPrint('❌ SAF scanFile error: $e');
+      return false;
+    }
+  }
+
   /// Opens the system "All files access" settings page directly.
   /// Useful when the normal `Permission.manageExternalStorage.request()`
   /// is blocked by OEM restrictions (Xiaomi, Huawei, etc.).

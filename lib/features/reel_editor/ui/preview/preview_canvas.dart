@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 import '../../providers/canvas_provider.dart';
 import '../../providers/timeline_provider.dart';
+import '../../providers/overlay_provider.dart';
 import '../../providers/selection_provider.dart';
 import '../../models/reel_project.dart';
 import '../../engine/preview_engine.dart';
@@ -15,6 +16,24 @@ import '../../engine/preview_engine.dart';
 class PreviewCanvas extends ConsumerStatefulWidget {
   final PreviewEngine engine;
   final bool enableInteraction;
+
+  /// Actual logical width of the last rendered preview canvas so FFmpeg
+  /// export can scale text/stickers identically to what the user sees.
+  static double lastCanvasWidth = 340.0;
+
+  /// One-shot trigger fired when a transition preset is selected so the canvas
+  /// previews the animation immediately even if the playhead is past startTime.
+  static final ValueNotifier<({String targetId, int nonce})?>
+      transitionPreviewTrigger = ValueNotifier(null);
+  static int _previewNonce = 0;
+
+  static void triggerTransitionPreview(String targetId) {
+    transitionPreviewTrigger.value = (
+      targetId: targetId,
+      nonce: ++_previewNonce,
+    );
+  }
+
   const PreviewCanvas({super.key, required this.engine, this.enableInteraction = true});
 
   @override
@@ -27,19 +46,69 @@ class _LayeredObject {
   const _LayeredObject(this.z, this.widget);
 }
 
-class _PreviewCanvasState extends ConsumerState<PreviewCanvas> {
+class _PreviewCanvasState extends ConsumerState<PreviewCanvas>
+    with SingleTickerProviderStateMixin {
   double _scale = 1.0;
   double _rotation = 0;
   final Offset _offset = Offset.zero;
 
-  // Gesture baselines for object resize/rotate (one gesture active at a time).
+  // Gesture baselines for object move/resize/rotate (one gesture active at a time).
+  Offset _objectPos = const Offset(0.5, 0.5);
+  Offset _gestureStartFocal = Offset.zero;
   double _objectScale = 1;
   double _objectRotation = 0;
+
+  // Object currently showing 4-corner resize handles (toggled via double-tap).
+  String? _resizeHandlesId;
+  double _handleStartScale = 1;
+  Offset _handleStartFocal = Offset.zero;
+
+  // One-shot animation controller for instant transition preview on tap.
+  late final AnimationController _transitionPreviewCtrl;
+  String? _previewTargetId;
 
   @override
   void initState() {
     super.initState();
+    _transitionPreviewCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 600),
+    )
+      ..addListener(() {
+        if (mounted) setState(() {});
+      })
+      ..addStatusListener((status) {
+        if (status == AnimationStatus.completed ||
+            status == AnimationStatus.dismissed) {
+          if (mounted && _previewTargetId != null) {
+            setState(() => _previewTargetId = null);
+          }
+        }
+      });
+    PreviewCanvas.transitionPreviewTrigger.addListener(
+      _onTransitionPreviewTrigger,
+    );
     widget.engine.addListener(_onEngineChanged);
+  }
+
+  void _onTransitionPreviewTrigger() {
+    final trig = PreviewCanvas.transitionPreviewTrigger.value;
+    if (trig == null || !mounted) return;
+    final project = ref.read(overlayProvider) ??
+        ref.read(reelTimelineProvider.notifier).project;
+    final tr = project?.transitions
+        .where((e) => e.targetId == trig.targetId)
+        .firstOrNull;
+    if (tr == null || tr.type == 'none' || tr.duration <= Duration.zero) {
+      _transitionPreviewCtrl.stop();
+      setState(() => _previewTargetId = null);
+      return;
+    }
+    _transitionPreviewCtrl.duration = Duration(
+      milliseconds: tr.duration.inMilliseconds.clamp(200, 2000),
+    );
+    setState(() => _previewTargetId = trig.targetId);
+    _transitionPreviewCtrl.forward(from: 0.0);
   }
 
   @override
@@ -57,14 +126,81 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas> {
 
   @override
   void dispose() {
+    PreviewCanvas.transitionPreviewTrigger.removeListener(
+      _onTransitionPreviewTrigger,
+    );
+    _transitionPreviewCtrl.dispose();
     widget.engine.removeListener(_onEngineChanged);
     super.dispose();
   }
 
   void _select(String id, ReelSelectionType type) {
+    if (_resizeHandlesId != null && _resizeHandlesId != id) {
+      setState(() => _resizeHandlesId = null);
+    }
     HapticFeedback.selectionClick();
     ref.read(selectionProvider.notifier).select(id, type);
     ref.read(reelTimelineProvider.notifier).select(id);
+  }
+
+  void _toggleResizeHandles(String id, ReelSelectionType type) {
+    HapticFeedback.mediumImpact();
+    ref.read(selectionProvider.notifier).select(id, type);
+    ref.read(reelTimelineProvider.notifier).select(id);
+    setState(() {
+      _resizeHandlesId = _resizeHandlesId == id ? null : id;
+    });
+  }
+
+  Widget _cornerHandle({
+    required Alignment alignment,
+    required double dirX,
+    required double dirY,
+    required double x,
+    required double y,
+    required double scale,
+    required double rotation,
+    required void Function(double x, double y, double scale, double rotation)
+        onTransform,
+  }) {
+    return Positioned.fill(
+      child: Align(
+        alignment: alignment,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanStart: (d) {
+            _handleStartScale = scale;
+            _handleStartFocal = d.globalPosition;
+          },
+          onPanUpdate: (d) {
+            if (!mounted) return;
+            final delta = d.globalPosition - _handleStartFocal;
+            // Project drag along the corner's outward diagonal.
+            final outward = (delta.dx * dirX + delta.dy * dirY) / 140.0;
+            final newScale = (_handleStartScale + outward).clamp(0.2, 5.0);
+            onTransform(x, y, newScale, rotation);
+          },
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: Center(
+              child: Container(
+                width: 11,
+                height: 11,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.cyanAccent, width: 2),
+                  boxShadow: const [
+                    BoxShadow(color: Colors.black54, blurRadius: 3),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -72,7 +208,10 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas> {
     final canvasState = ref.watch(canvasProvider);
     final tlState = ref.watch(reelTimelineProvider);
     final selection = ref.watch(selectionProvider);
-    final project = ref.read(reelTimelineProvider.notifier).project;
+    // Watch overlayProvider so every drag/resize/rotate/zIndex edit rebuilds
+    // the canvas immediately (timeline.updateProject mirrors into it).
+    final project = ref.watch(overlayProvider) ??
+        ref.read(reelTimelineProvider.notifier).project;
     final preset = canvasState.config.preset;
     final ratio = canvasState.config.effectiveRatio;
     final pos = tlState.currentPosition;
@@ -112,29 +251,6 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas> {
           videoLayer = ColorFiltered(colorFilter: colorFilter, child: videoLayer);
         }
 
-        final objects = <_LayeredObject>[];
-        if (project != null) {
-          for (final o in visibleOverlays) {
-            objects.add(_LayeredObject(
-              o.zIndex,
-              _buildImageOverlay(o, safeW, safeH, project, selection),
-            ));
-          }
-          for (final s in visibleStickers) {
-            objects.add(_LayeredObject(
-              s.zIndex,
-              _buildStickerOverlay(s, safeW, safeH, project, selection),
-            ));
-          }
-          for (final t in visibleTexts) {
-            objects.add(_LayeredObject(
-              t.zIndex,
-              _buildTextOverlay(t, safeW, safeH, project, selection),
-            ));
-          }
-        }
-        objects.sort((a, b) => a.z.compareTo(b.z));
-
         return Center(
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: size.width, maxHeight: size.height),
@@ -143,15 +259,83 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas> {
               child: Container(
                 color: Color(canvasState.config.backgroundColor),
                 child: LayoutBuilder(
-                  builder: (ctx, box) => Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      videoLayer,
-                      for (final entry in objects) entry.widget,
-                      if (canvasState.showGrid) const _GridOverlay(),
-                      if (canvasState.showSafeArea) const _SafeAreaOverlay(),
-                    ],
-                  ),
+                  builder: (ctx, box) {
+                    final cw = box.maxWidth.isFinite && box.maxWidth > 0
+                        ? box.maxWidth
+                        : size.width;
+                    final ch = box.maxHeight.isFinite && box.maxHeight > 0
+                        ? box.maxHeight
+                        : size.height;
+                    if (cw > 0) PreviewCanvas.lastCanvasWidth = cw;
+                    final objects = <_LayeredObject>[];
+                    if (project != null) {
+                      for (final o in visibleOverlays) {
+                        objects.add(_LayeredObject(
+                          o.zIndex,
+                          _applyObjectTransition(
+                            child: _buildImageOverlay(o, cw, ch, selection),
+                            project: project,
+                            targetId: o.id,
+                            startTime: o.startTime,
+                            pos: pos,
+                            cw: cw,
+                            ch: ch,
+                          ),
+                        ));
+                      }
+                      for (final s in visibleStickers) {
+                        objects.add(_LayeredObject(
+                          s.zIndex,
+                          _applyObjectTransition(
+                            child: _buildStickerOverlay(s, cw, ch, selection),
+                            project: project,
+                            targetId: s.id,
+                            startTime: s.startTime,
+                            pos: pos,
+                            cw: cw,
+                            ch: ch,
+                          ),
+                        ));
+                      }
+                      for (final t in visibleTexts) {
+                        objects.add(_LayeredObject(
+                          t.zIndex,
+                          _applyObjectTransition(
+                            child: _buildTextOverlay(t, cw, ch, selection),
+                            project: project,
+                            targetId: t.id,
+                            startTime: t.startTime,
+                            pos: pos,
+                            cw: cw,
+                            ch: ch,
+                          ),
+                        ));
+                      }
+                    }
+                    objects.sort((a, b) => a.z.compareTo(b.z));
+                    final activeClip = widget.engine.activeClip;
+                    final renderedVideo = (project != null && activeClip != null)
+                        ? _applyObjectTransition(
+                            child: videoLayer,
+                            project: project,
+                            targetId: activeClip.id,
+                            startTime: activeClip.startTime,
+                            pos: pos,
+                            cw: cw,
+                            ch: ch,
+                          )
+                        : videoLayer;
+                    return Stack(
+                      fit: StackFit.expand,
+                      clipBehavior: Clip.hardEdge,
+                      children: [
+                        renderedVideo,
+                        for (final entry in objects) entry.widget,
+                        if (canvasState.showGrid) const _GridOverlay(),
+                        if (canvasState.showSafeArea) const _SafeAreaOverlay(),
+                      ],
+                    );
+                  },
                 ),
               ),
             ),
@@ -159,6 +343,78 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas> {
         );
       },
     );
+  }
+
+  /// Live preview animation for per-object transitions (`ReelTransition.targetId`).
+  Widget _applyObjectTransition({
+    required Widget child,
+    required ReelProject project,
+    required String targetId,
+    required Duration startTime,
+    required Duration pos,
+    required double cw,
+    required double ch,
+  }) {
+    final tr =
+        project.transitions.where((e) => e.targetId == targetId).firstOrNull;
+    if (tr == null || tr.type == 'none' || tr.duration <= Duration.zero) {
+      return child;
+    }
+    final double raw;
+    if (_previewTargetId == targetId && _transitionPreviewCtrl.isAnimating) {
+      raw = _transitionPreviewCtrl.value.clamp(0.0, 1.0);
+    } else {
+      final elapsedMs = (pos - startTime).inMilliseconds;
+      final durMs = tr.duration.inMilliseconds;
+      if (elapsedMs < 0 || elapsedMs >= durMs) return child;
+      raw = (elapsedMs / durMs).clamp(0.0, 1.0);
+    }
+    final p = Curves.easeOutCubic.transform(raw);
+
+    switch (tr.type) {
+      case 'fade':
+        return Opacity(opacity: p, child: child);
+      case 'slide_left':
+        return Transform.translate(
+          offset: Offset((1 - p) * cw * 0.25, 0),
+          child: Opacity(opacity: p, child: child),
+        );
+      case 'slide_right':
+        return Transform.translate(
+          offset: Offset(-(1 - p) * cw * 0.25, 0),
+          child: Opacity(opacity: p, child: child),
+        );
+      case 'slide_up':
+        return Transform.translate(
+          offset: Offset(0, (1 - p) * ch * 0.25),
+          child: Opacity(opacity: p, child: child),
+        );
+      case 'slide_down':
+        return Transform.translate(
+          offset: Offset(0, -(1 - p) * ch * 0.25),
+          child: Opacity(opacity: p, child: child),
+        );
+      case 'zoom_in':
+        return Opacity(
+          opacity: p,
+          child: Transform.scale(scale: 0.3 + 0.7 * p, child: child),
+        );
+      case 'zoom_out':
+        return Opacity(
+          opacity: p,
+          child: Transform.scale(scale: 1.8 - 0.8 * p, child: child),
+        );
+      case 'pop':
+        final pop = Curves.easeOutBack.transform(raw);
+        return Transform.scale(scale: (0.2 + 0.8 * pop).clamp(0.1, 2.0), child: child);
+      case 'spin':
+        return Opacity(
+          opacity: p,
+          child: Transform.rotate(angle: (1 - p) * math.pi, child: child),
+        );
+      default:
+        return child;
+    }
   }
 
   ColorFilter? _colorFilterFor(String? id) {
@@ -204,7 +460,8 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas> {
   }
 
   /// Shared interaction wrapper: tap to select, drag to move, pinch to
-  /// resize/rotate. Selection is visible as a cyan outline on the canvas.
+  /// resize/rotate. Uses [Align] so `(x, y)` in `[0, 1]` centers the object
+  /// smoothly across the full canvas regardless of its intrinsic size.
   Widget _wrapObject({
     required String id,
     required ReelSelectionType type,
@@ -216,50 +473,110 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas> {
     required double opacity,
     required double canvasW,
     required double canvasH,
-    required ValueChanged<Offset> onMove,
-    required ValueChanged<double> onScale,
-    required ValueChanged<double> onRotate,
+    required void Function(double x, double y, double scale, double rotation)
+        onTransform,
     required Widget child,
   }) {
     final w = canvasW > 0 ? canvasW : 1.0;
     final h = canvasH > 0 ? canvasH : 1.0;
-    return Positioned(
-      left: (x * w - w / 2).clamp(0.0, w),
-      top: (y * h - h / 2).clamp(0.0, h),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => _select(id, type),
-        onPanUpdate: (d) => onMove(Offset(d.delta.dx / w, d.delta.dy / h)),
-        onScaleStart: (_) {
-          _objectScale = scale;
-          _objectRotation = rotation;
-        },
-        onScaleUpdate: (d) {
-          if (!mounted) return;
-          if (d.scale.isFinite && d.scale > 0) {
-            onScale((_objectScale * d.scale).clamp(0.2, 5.0));
-          }
-          if (d.rotation.isFinite) {
-            onRotate(
-              (_objectRotation + d.rotation * 180 / math.pi).clamp(-180, 180),
-            );
-          }
-        },
-        child: Opacity(
-          opacity: opacity.clamp(0.0, 1.0),
-          child: Transform.rotate(
-            angle: rotation * math.pi / 180,
-            child: Transform.scale(
-              scale: scale.clamp(0.2, 5.0),
-              child: Container(
-                decoration: selected
-                    ? BoxDecoration(
-                        border: Border.all(color: Colors.cyanAccent, width: 1.5),
-                        borderRadius: BorderRadius.circular(4),
-                      )
-                    : null,
-                child: child,
-              ),
+    final alignX = (x.clamp(0.0, 1.0)) * 2.0 - 1.0;
+    final alignY = (y.clamp(0.0, 1.0)) * 2.0 - 1.0;
+    final showHandles = _resizeHandlesId == id && selected;
+    return Align(
+      alignment: Alignment(alignX, alignY),
+      child: Opacity(
+        opacity: opacity.clamp(0.0, 1.0),
+        child: Transform.rotate(
+          angle: rotation * math.pi / 180,
+          child: Transform.scale(
+            scale: scale.clamp(0.2, 5.0),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _select(id, type),
+                  onDoubleTap: () => _toggleResizeHandles(id, type),
+                  onScaleStart: (d) {
+                    if (!selected) _select(id, type);
+                    _objectPos = Offset(x, y);
+                    _gestureStartFocal = d.focalPoint;
+                    _objectScale = scale;
+                    _objectRotation = rotation;
+                  },
+                  onScaleUpdate: (d) {
+                    if (!mounted) return;
+                    final delta = d.focalPoint - _gestureStartFocal;
+                    final newX = (_objectPos.dx + delta.dx / w).clamp(0.0, 1.0);
+                    final newY = (_objectPos.dy + delta.dy / h).clamp(0.0, 1.0);
+                    final newScale =
+                        (d.scale.isFinite && d.scale > 0 && d.pointerCount > 1)
+                            ? (_objectScale * d.scale).clamp(0.2, 5.0)
+                            : _objectScale;
+                    final newRotation =
+                        (d.rotation.isFinite && d.pointerCount > 1)
+                            ? (_objectRotation + d.rotation * 180 / math.pi)
+                                .clamp(-180.0, 180.0)
+                            : _objectRotation;
+                    onTransform(newX, newY, newScale, newRotation);
+                  },
+                  child: Container(
+                    padding: showHandles ? const EdgeInsets.all(6) : EdgeInsets.zero,
+                    decoration: selected || showHandles
+                        ? BoxDecoration(
+                            border: Border.all(
+                              color: Colors.cyanAccent,
+                              width: showHandles ? 1.8 : 1.5,
+                            ),
+                            borderRadius: BorderRadius.circular(4),
+                          )
+                        : null,
+                    child: child,
+                  ),
+                ),
+                if (showHandles) ...[
+                  _cornerHandle(
+                    alignment: Alignment.topLeft,
+                    dirX: -1,
+                    dirY: -1,
+                    x: x,
+                    y: y,
+                    scale: scale,
+                    rotation: rotation,
+                    onTransform: onTransform,
+                  ),
+                  _cornerHandle(
+                    alignment: Alignment.topRight,
+                    dirX: 1,
+                    dirY: -1,
+                    x: x,
+                    y: y,
+                    scale: scale,
+                    rotation: rotation,
+                    onTransform: onTransform,
+                  ),
+                  _cornerHandle(
+                    alignment: Alignment.bottomLeft,
+                    dirX: -1,
+                    dirY: 1,
+                    x: x,
+                    y: y,
+                    scale: scale,
+                    rotation: rotation,
+                    onTransform: onTransform,
+                  ),
+                  _cornerHandle(
+                    alignment: Alignment.bottomRight,
+                    dirX: 1,
+                    dirY: 1,
+                    x: x,
+                    y: y,
+                    scale: scale,
+                    rotation: rotation,
+                    onTransform: onTransform,
+                  ),
+                ],
+              ],
             ),
           ),
         ),
@@ -271,10 +588,9 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas> {
     ReelStickerLayer s,
     double canvasW,
     double canvasH,
-    ReelProject project,
     ReelSelection selection,
   ) {
-    final size = 76.0;
+    const size = 76.0;
     return _wrapObject(
       id: s.id,
       type: ReelSelectionType.sticker,
@@ -286,32 +602,20 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas> {
       opacity: s.opacity,
       canvasW: canvasW,
       canvasH: canvasH,
-      onMove: (d) => ref.read(reelTimelineProvider.notifier).updateProject(
-        project.copyWith(stickerLayers: [
-          for (final item in project.stickerLayers)
-            item.id == s.id
-                ? item.copyWith(
-                    x: (item.x + d.dx).clamp(0.05, 0.95),
-                    y: (item.y + d.dy).clamp(0.05, 0.95),
-                  )
-                : item,
-        ]),
-        coalesceId: 'drag_sticker_${s.id}',
-      ),
-      onScale: (v) => ref.read(reelTimelineProvider.notifier).updateProject(
-        project.copyWith(stickerLayers: [
-          for (final item in project.stickerLayers)
-            item.id == s.id ? item.copyWith(scale: v) : item,
-        ]),
-        coalesceId: 'scale_sticker_${s.id}',
-      ),
-      onRotate: (v) => ref.read(reelTimelineProvider.notifier).updateProject(
-        project.copyWith(stickerLayers: [
-          for (final item in project.stickerLayers)
-            item.id == s.id ? item.copyWith(rotation: v) : item,
-        ]),
-        coalesceId: 'rotate_sticker_${s.id}',
-      ),
+      onTransform: (nx, ny, ns, nr) {
+        final notifier = ref.read(reelTimelineProvider.notifier);
+        final current = notifier.project;
+        if (current == null) return;
+        notifier.updateProject(
+          current.copyWith(stickerLayers: [
+            for (final item in current.stickerLayers)
+              item.id == s.id
+                  ? item.copyWith(x: nx, y: ny, scale: ns, rotation: nr)
+                  : item,
+          ]),
+          coalesceId: 'transform_sticker_${s.id}',
+        );
+      },
       child: SizedBox(
         width: size,
         height: size,
@@ -328,7 +632,6 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas> {
     ReelTextLayer t,
     double canvasW,
     double canvasH,
-    ReelProject project,
     ReelSelection selection,
   ) {
     return _wrapObject(
@@ -342,34 +645,22 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas> {
       opacity: t.opacity,
       canvasW: canvasW,
       canvasH: canvasH,
-      onMove: (d) => ref.read(reelTimelineProvider.notifier).updateProject(
-        project.copyWith(textLayers: [
-          for (final item in project.textLayers)
-            item.id == t.id
-                ? item.copyWith(
-                    x: (item.x + d.dx).clamp(0.05, 0.95),
-                    y: (item.y + d.dy).clamp(0.05, 0.95),
-                  )
-                : item,
-        ]),
-        coalesceId: 'drag_text_${t.id}',
-      ),
-      onScale: (v) => ref.read(reelTimelineProvider.notifier).updateProject(
-        project.copyWith(textLayers: [
-          for (final item in project.textLayers)
-            item.id == t.id ? item.copyWith(scale: v) : item,
-        ]),
-        coalesceId: 'scale_text_${t.id}',
-      ),
-      onRotate: (v) => ref.read(reelTimelineProvider.notifier).updateProject(
-        project.copyWith(textLayers: [
-          for (final item in project.textLayers)
-            item.id == t.id ? item.copyWith(rotation: v) : item,
-        ]),
-        coalesceId: 'rotate_text_${t.id}',
-      ),
+      onTransform: (nx, ny, ns, nr) {
+        final notifier = ref.read(reelTimelineProvider.notifier);
+        final current = notifier.project;
+        if (current == null) return;
+        notifier.updateProject(
+          current.copyWith(textLayers: [
+            for (final item in current.textLayers)
+              item.id == t.id
+                  ? item.copyWith(x: nx, y: ny, scale: ns, rotation: nr)
+                  : item,
+          ]),
+          coalesceId: 'transform_text_${t.id}',
+        );
+      },
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: canvasW > 0 ? canvasW * 0.8 : 240),
+        constraints: BoxConstraints(maxWidth: canvasW > 0 ? canvasW * 0.85 : 240),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: t.bgColor != 0
@@ -401,7 +692,6 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas> {
     ReelOverlayTrack o,
     double canvasW,
     double canvasH,
-    ReelProject project,
     ReelSelection selection,
   ) {
     final base = math.min(canvasW > 0 ? canvasW : 360.0, canvasH > 0 ? canvasH : 640.0) * 0.5;
@@ -416,32 +706,20 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas> {
       opacity: o.opacity,
       canvasW: canvasW,
       canvasH: canvasH,
-      onMove: (d) => ref.read(reelTimelineProvider.notifier).updateProject(
-        project.copyWith(overlayTracks: [
-          for (final item in project.overlayTracks)
-            item.id == o.id
-                ? item.copyWith(
-                    x: (item.x + d.dx).clamp(0.05, 0.95),
-                    y: (item.y + d.dy).clamp(0.05, 0.95),
-                  )
-                : item,
-        ]),
-        coalesceId: 'drag_overlay_${o.id}',
-      ),
-      onScale: (v) => ref.read(reelTimelineProvider.notifier).updateProject(
-        project.copyWith(overlayTracks: [
-          for (final item in project.overlayTracks)
-            item.id == o.id ? item.copyWith(scale: v) : item,
-        ]),
-        coalesceId: 'scale_overlay_${o.id}',
-      ),
-      onRotate: (v) => ref.read(reelTimelineProvider.notifier).updateProject(
-        project.copyWith(overlayTracks: [
-          for (final item in project.overlayTracks)
-            item.id == o.id ? item.copyWith(rotation: v) : item,
-        ]),
-        coalesceId: 'rotate_overlay_${o.id}',
-      ),
+      onTransform: (nx, ny, ns, nr) {
+        final notifier = ref.read(reelTimelineProvider.notifier);
+        final current = notifier.project;
+        if (current == null) return;
+        notifier.updateProject(
+          current.copyWith(overlayTracks: [
+            for (final item in current.overlayTracks)
+              item.id == o.id
+                  ? item.copyWith(x: nx, y: ny, scale: ns, rotation: nr)
+                  : item,
+          ]),
+          coalesceId: 'transform_overlay_${o.id}',
+        );
+      },
       child: o.imagePath.isEmpty
           ? const Icon(Icons.broken_image, color: Colors.white38)
           : Image.file(

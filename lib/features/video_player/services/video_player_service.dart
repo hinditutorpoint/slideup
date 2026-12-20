@@ -255,6 +255,7 @@ class VideoPlayerService {
                 currentSubtitleTrack: track.subtitle.id != 'no'
                     ? track.subtitle
                     : null,
+                clearCurrentSubtitleTrack: track.subtitle.id == 'no',
                 currentVideoTrack: track.video,
               ),
             );
@@ -1373,6 +1374,53 @@ class VideoPlayerService {
       debugPrint('❌ Failed to load external subtitle: $e');
       debugPrint('Stack: $stackTrace');
       rethrow;
+    }
+  }
+
+  /// Apply a real-time mpv/FFmpeg audio filter string (e.g. Dialogue Boost or
+  /// Noise Reduction). Pass an empty string to clear all audio filters.
+  Future<void> setAudioFilter(String af) async {
+    if (_isDisposed || _player == null) return;
+    try {
+      final platform = _player!.platform;
+      if (platform is mk.NativePlayer) {
+        await platform.setProperty('af', af);
+        debugPrint('🎚️ Audio filter applied: ${af.isEmpty ? "none" : af}');
+      }
+    } catch (e) {
+      debugPrint('❌ Failed to apply audio filter: $e');
+    }
+  }
+
+  /// Apply a real-time mpv/FFmpeg video filter string (e.g. live Enhance
+  /// sharpness + contrast boost). Pass an empty string to clear filters.
+  Future<void> setVideoFilter(String vf) async {
+    if (_isDisposed || _player == null) return;
+    try {
+      final platform = _player!.platform;
+      if (platform is mk.NativePlayer) {
+        await platform.setProperty('vf', vf);
+        debugPrint('✨ Video filter applied: ${vf.isEmpty ? "none" : vf}');
+      }
+    } catch (e) {
+      debugPrint('❌ Failed to apply video filter: $e');
+    }
+  }
+
+  /// Apply a live mpv GLSL shader (e.g. FSRCNNX x2) for real-time GPU
+  /// upscaling. Pass an empty string to disable shaders.
+  Future<void> setGlslShader(String shaderPath) async {
+    if (_isDisposed || _player == null) return;
+    try {
+      final platform = _player!.platform;
+      if (platform is mk.NativePlayer) {
+        await platform.setProperty('glsl-shaders', shaderPath);
+        debugPrint(
+          '🎮 GLSL shader applied: ${shaderPath.isEmpty ? "none" : shaderPath}',
+        );
+      }
+    } catch (e) {
+      debugPrint('❌ Failed to apply GLSL shader: $e');
     }
   }
 

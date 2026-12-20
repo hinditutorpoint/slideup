@@ -20,6 +20,7 @@ import 'screens/intent_receiver_screen.dart';
 import 'widgets/audio_player_wrapper.dart';
 import 'widgets/app_lifecycle_handler.dart';
 import 'providers/theme_provider.dart';
+import 'core/constants/api.dart';
 import 'core/theme/app_theme.dart';
 import 'services/database_service.dart';
 import 'services/cache_cleanup_service.dart';
@@ -139,8 +140,16 @@ Future<void> _bootstrapApp() async {
     ),
   );
 
-  // Non-blocking background initializations for instant app launch
-  unawaited(_initBackgroundServices());
+  // Run non-critical startup services after the first frame so cold start
+  // stays responsive and avoids main-thread ANRs.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(
+      Future<void>.delayed(
+        const Duration(milliseconds: 500),
+        _initBackgroundServices,
+      ),
+    );
+  });
 
   runApp(
     ProviderScope(
@@ -172,6 +181,12 @@ Future<void> _initBackgroundServices() async {
     await notification_service.NotificationService().initialize();
   } catch (e) {
     debugPrint('Notification init error: $e');
+  }
+
+  try {
+    await Api.loadPixabayKey();
+  } catch (e) {
+    debugPrint('Pixabay key load error: $e');
   }
 
   try {
@@ -227,7 +242,6 @@ class SlideupMediaPlayerApp extends ConsumerStatefulWidget {
 }
 
 class _SlideupMediaPlayerAppState extends ConsumerState<SlideupMediaPlayerApp> {
-  bool _checkedIntent = false;
   StreamSubscription<String?>? _intentSub;
 
   @override
@@ -251,16 +265,16 @@ class _SlideupMediaPlayerAppState extends ConsumerState<SlideupMediaPlayerApp> {
     await _checkInitialIntent();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(initializationProvider.notifier).initialize();
+      unawaited(
+        Future<void>.delayed(const Duration(seconds: 2), () {
+          if (mounted) {
+            ref.read(initializationProvider.notifier).initialize();
+          }
+        }),
+      );
     });
     // Start listening for new intents
     _listenForIntents();
-
-    if (mounted) {
-      setState(() {
-        _checkedIntent = true;
-      });
-    }
   }
 
   Future<void> _checkInitialIntent() async {
@@ -302,19 +316,6 @@ class _SlideupMediaPlayerAppState extends ConsumerState<SlideupMediaPlayerApp> {
 
   @override
   Widget build(BuildContext context) {
-    final initState = ref.watch(initializationProvider);
-    if (!_checkedIntent &&
-        initState.isInitializing &&
-        !initState.isInitialized) {
-      return const MaterialApp(
-        debugShowCheckedModeBanner: false,
-        home: Scaffold(
-          backgroundColor: Color(0xFF1A1A2E),
-          body: Center(child: CircularProgressIndicator(color: Colors.white)),
-        ),
-      );
-    }
-
     final themeAsync = ref.watch(themeProvider);
     final intentState = ref.watch(intentProvider);
 

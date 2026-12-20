@@ -18,6 +18,7 @@ import '../providers/chromecast_provider.dart';
 import '../services/chromecast_service.dart';
 import '../services/storyboard_service.dart';
 import 'settings_sheet_widget.dart';
+import 'ai_tools_sheet_widget.dart';
 import 'playlist_sheet_widget.dart';
 import 'chromecast_dialog_widget.dart';
 
@@ -225,6 +226,14 @@ class _TopBar extends ConsumerWidget {
                   _enterPiP(ref);
                 },
               ),
+            _ControlButton(
+              icon: Icons.auto_awesome_rounded,
+              size: 23,
+              onTap: () {
+                onInteraction();
+                showVideoPlayerAiSheet(context);
+              },
+            ),
             _ControlButton(
               icon: Icons.lock_outline,
               size: 24,
@@ -581,9 +590,119 @@ class _BottomBar extends ConsumerWidget {
                               mainAxisAlignment: MainAxisAlignment.end,
                               mainAxisSize: MainAxisSize.min,
                               children: [
+                                // YouTube-style AI Tools pill (opens translucent AI sheet)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 4),
+                                  child: ValueListenableBuilder<bool>(
+                                    valueListenable:
+                                        VideoPlayerAiToolsSheet.enhanceNotifier,
+                                    builder: (_, enhOn, __) =>
+                                        ValueListenableBuilder<bool>(
+                                      valueListenable: VideoPlayerAiToolsSheet
+                                          .dialogueNotifier,
+                                      builder: (_, dlgOn, __) {
+                                        final anyActive = enhOn || dlgOn;
+                                        return Material(
+                                          color: anyActive
+                                              ? const Color(0xFF5B8CFF)
+                                                  .withValues(alpha: 0.28)
+                                              : Colors.white
+                                                  .withValues(alpha: 0.14),
+                                          borderRadius:
+                                              BorderRadius.circular(18),
+                                          child: InkWell(
+                                            borderRadius:
+                                                BorderRadius.circular(18),
+                                            onTap: () {
+                                              onInteraction();
+                                              HapticFeedback.selectionClick();
+                                              showVideoPlayerAiSheet(context);
+                                            },
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 6,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                borderRadius:
+                                                    BorderRadius.circular(18),
+                                                border: Border.all(
+                                                  color: anyActive
+                                                      ? const Color(0xFF5B8CFF)
+                                                          .withValues(alpha: 0.7)
+                                                      : Colors.white24,
+                                                ),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    Icons.auto_awesome_rounded,
+                                                    size: 14,
+                                                    color: anyActive
+                                                        ? const Color(0xFF8AB4FF)
+                                                        : Colors.white,
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  const Text(
+                                                    'AI',
+                                                    style: TextStyle(
+                                                      color: Colors.white,
+                                                      fontSize: 11.5,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                ),
+
                                 // Screenshot
                                 _ScreenshotButton(
                                   onInteraction: onInteraction,
+                                ),
+
+                                // Quick AI Enhance toggle (synced with AI sheet)
+                                ValueListenableBuilder<bool>(
+                                  valueListenable:
+                                      VideoPlayerAiToolsSheet.enhanceNotifier,
+                                  builder: (_, on, __) => _ControlButton(
+                                    icon: Icons.hd_outlined,
+                                    size: 22,
+                                    color: on
+                                        ? const Color(0xFF06B6D4)
+                                        : Colors.white,
+                                    onTap: () {
+                                      onInteraction();
+                                      HapticFeedback.selectionClick();
+                                      VideoPlayerAiToolsSheet.toggleEnhance(ref);
+                                    },
+                                  ),
+                                ),
+
+                                // Quick Dialogue Boost toggle (synced with AI sheet)
+                                ValueListenableBuilder<bool>(
+                                  valueListenable:
+                                      VideoPlayerAiToolsSheet.dialogueNotifier,
+                                  builder: (_, on, __) => _ControlButton(
+                                    icon: Icons.graphic_eq_rounded,
+                                    size: 22,
+                                    color: on
+                                        ? const Color(0xFF10B981)
+                                        : Colors.white,
+                                    onTap: () {
+                                      onInteraction();
+                                      HapticFeedback.selectionClick();
+                                      VideoPlayerAiToolsSheet.toggleDialogue(ref);
+                                    },
+                                  ),
                                 ),
 
                                 // Scene Capture (arm → cut → cancel)
@@ -1239,11 +1358,13 @@ class _ControlButton extends StatelessWidget {
   final IconData icon;
   final VoidCallback onTap;
   final double size;
+  final Color color;
 
   const _ControlButton({
     required this.icon,
     required this.onTap,
     required this.size,
+    this.color = Colors.white,
   });
 
   @override
@@ -1258,7 +1379,7 @@ class _ControlButton extends StatelessWidget {
           highlightColor: Colors.white10,
           child: Padding(
             padding: const EdgeInsets.all(10),
-            child: Icon(icon, color: Colors.white, size: size),
+            child: Icon(icon, color: color, size: size),
           ),
         ),
       );

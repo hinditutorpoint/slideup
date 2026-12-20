@@ -45,7 +45,9 @@ class PixabayApiService {
     try {
       if (!Api.isConfigured || Api.pixaBayKey.isEmpty) {
         debugPrint('⚠️ Pixabay key missing; returning development stock fallback');
-        return _getMockStockImages(query, category);
+        return await _updateImagesDownloadStatus(
+          _getMockStockImages(query, category),
+        );
       }
 
       final searchQuery = query.isNotEmpty
@@ -92,11 +94,15 @@ class PixabayApiService {
         debugPrint(
           '❌ Pixabay API error: ${response.statusCode} - ${response.body}',
         );
-        return _getMockStockImages(query, category);
+        return await _updateImagesDownloadStatus(
+          _getMockStockImages(query, category),
+        );
       }
     } catch (e) {
       debugPrint('❌ Fetch images error: $e');
-      return _getMockStockImages(query, category);
+      return await _updateImagesDownloadStatus(
+        _getMockStockImages(query, category),
+      );
     }
   }
 
@@ -107,9 +113,9 @@ class PixabayApiService {
         id: id,
         title: '${category.name.toUpperCase()} Image ${index + 1}',
         photographer: 'Stock Artist ${index + 1}',
-        thumbnailUrl: 'https://picsum.photos/400/300?random=${index + 10}',
-        previewUrl: 'https://picsum.photos/800/600?random=${index + 10}',
-        fullUrl: 'https://picsum.photos/1920/1080?random=${index + 10}',
+        thumbnailUrl: 'https://picsum.photos/seed/$id/400/300',
+        previewUrl: 'https://picsum.photos/seed/$id/800/600',
+        fullUrl: 'https://picsum.photos/seed/$id/1920/1080',
         width: 1920,
         height: 1080,
         category: category,
@@ -239,7 +245,9 @@ class PixabayApiService {
     try {
       if (!Api.isConfigured || Api.pixaBayKey.isEmpty) {
         debugPrint('⚠️ Pixabay key missing; returning mock music tracks');
-        return _getMockMusicTracks(query, category);
+        return await _updateMusicDownloadStatus(
+          _getMockMusicTracks(query, category),
+        );
       }
 
       final params = {
@@ -275,11 +283,15 @@ class PixabayApiService {
         return await _updateMusicDownloadStatus(tracks);
       } else {
         debugPrint('❌ Pixabay Music API error: ${response.statusCode}');
-        return _getMockMusicTracks(query, category);
+        return await _updateMusicDownloadStatus(
+          _getMockMusicTracks(query, category),
+        );
       }
     } catch (e) {
       debugPrint('❌ Fetch music error: $e');
-      return _getMockMusicTracks(query, category);
+      return await _updateMusicDownloadStatus(
+        _getMockMusicTracks(query, category),
+      );
     }
   }
 
@@ -289,7 +301,7 @@ class PixabayApiService {
         id: '1',
         title: 'Summer Vibes',
         artist: 'Chill Masters',
-        albumArt: 'https://picsum.photos/200?random=1',
+        albumArt: 'https://picsum.photos/seed/music_1/200/200',
         duration: const Duration(minutes: 3, seconds: 24),
         previewUrl:
             'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3',
@@ -303,7 +315,7 @@ class PixabayApiService {
         id: '2',
         title: 'Energy Boost',
         artist: 'Beat Factory',
-        albumArt: 'https://picsum.photos/200?random=2',
+        albumArt: 'https://picsum.photos/seed/music_2/200/200',
         duration: const Duration(minutes: 2, seconds: 45),
         previewUrl:
             'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3',
@@ -317,7 +329,7 @@ class PixabayApiService {
         id: '3',
         title: 'Emotional Piano',
         artist: 'Piano Dreams',
-        albumArt: 'https://picsum.photos/200?random=3',
+        albumArt: 'https://picsum.photos/seed/music_3/200/200',
         duration: const Duration(minutes: 4, seconds: 12),
         previewUrl:
             'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-3.mp3',
@@ -331,7 +343,7 @@ class PixabayApiService {
         id: '4',
         title: 'Cinematic Epic',
         artist: 'Orchestra Studio',
-        albumArt: 'https://picsum.photos/200?random=4',
+        albumArt: 'https://picsum.photos/seed/music_4/200/200',
         duration: const Duration(minutes: 5, seconds: 30),
         previewUrl:
             'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-4.mp3',
@@ -345,7 +357,7 @@ class PixabayApiService {
         id: '5',
         title: 'Hip Hop Beat',
         artist: 'Urban Sounds',
-        albumArt: 'https://picsum.photos/200?random=5',
+        albumArt: 'https://picsum.photos/seed/music_5/200/200',
         duration: const Duration(minutes: 3, seconds: 15),
         previewUrl:
             'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-5.mp3',
@@ -359,7 +371,7 @@ class PixabayApiService {
         id: '6',
         title: 'Jazz Night',
         artist: 'Smooth Jazz Trio',
-        albumArt: 'https://picsum.photos/200?random=6',
+        albumArt: 'https://picsum.photos/seed/music_6/200/200',
         duration: const Duration(minutes: 4, seconds: 45),
         previewUrl:
             'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-6.mp3',
@@ -373,7 +385,7 @@ class PixabayApiService {
         id: '7',
         title: 'Pop Summer Hit',
         artist: 'Pop Stars',
-        albumArt: 'https://picsum.photos/200?random=7',
+        albumArt: 'https://picsum.photos/seed/music_7/200/200',
         duration: const Duration(minutes: 3, seconds: 30),
         previewUrl:
             'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-7.mp3',
@@ -387,7 +399,7 @@ class PixabayApiService {
         id: '8',
         title: 'Rock Anthem',
         artist: 'Rock Legends',
-        albumArt: 'https://picsum.photos/200?random=8',
+        albumArt: 'https://picsum.photos/seed/music_8/200/200',
         duration: const Duration(minutes: 4, seconds: 0),
         previewUrl:
             'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-8.mp3',
@@ -401,7 +413,7 @@ class PixabayApiService {
         id: '9',
         title: 'Folk Acoustic',
         artist: 'Acoustic Souls',
-        albumArt: 'https://picsum.photos/200?random=9',
+        albumArt: 'https://picsum.photos/seed/music_9/200/200',
         duration: const Duration(minutes: 3, seconds: 50),
         previewUrl:
             'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-9.mp3',
@@ -415,7 +427,7 @@ class PixabayApiService {
         id: '10',
         title: 'Electronic Dreams',
         artist: 'Synth Wave',
-        albumArt: 'https://picsum.photos/200?random=10',
+        albumArt: 'https://picsum.photos/seed/music_10/200/200',
         duration: const Duration(minutes: 5, seconds: 10),
         previewUrl:
             'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-10.mp3',
@@ -497,13 +509,10 @@ class PixabayApiService {
       if (!url.startsWith('http')) {
         await _audioPlayer.setFilePath(url);
       } else {
-        await _audioPlayer.setUrl(
-          url,
-          headers: {
-            'User-Agent':
-                'Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
-          },
-        );
+        // Avoid passing custom headers: just_audio routes headered requests
+        // through a local http://127.0.0.1 proxy, which Android blocks when
+        // cleartextTrafficPermitted="false".
+        await _audioPlayer.setUrl(url);
       }
       await _audioPlayer.play();
     } catch (e) {
@@ -813,7 +822,7 @@ class PixabayApiService {
       if (!Api.isConfigured || Api.pixaBayKey.isEmpty) {
         debugPrint('⚠️ Pixabay key missing; returning development stock videos');
         lastVideoFetchUsedFallback = true;
-        return _getMockStockVideos(query);
+        return await _updateVideosDownloadStatus(_getMockStockVideos(query));
       }
 
       final params = {
@@ -847,19 +856,19 @@ class PixabayApiService {
 
         if (videos.isEmpty) {
           lastVideoFetchUsedFallback = true;
-          return _getMockStockVideos(query);
+          return await _updateVideosDownloadStatus(_getMockStockVideos(query));
         }
         lastVideoFetchUsedFallback = false;
         return await _updateVideosDownloadStatus(videos);
       } else {
         debugPrint('❌ Pixabay Video API error: ${response.statusCode}');
         lastVideoFetchUsedFallback = true;
-        return _getMockStockVideos(query);
+        return await _updateVideosDownloadStatus(_getMockStockVideos(query));
       }
     } catch (e) {
       debugPrint('❌ Fetch videos error: $e');
       lastVideoFetchUsedFallback = true;
-      return _getMockStockVideos(query);
+      return await _updateVideosDownloadStatus(_getMockStockVideos(query));
     }
   }
 
@@ -878,7 +887,7 @@ class PixabayApiService {
         title: 'Pixabay Video Asset ${index + 1}',
         author: 'Pixabay Creator ${index + 1}',
         videoUrl: sampleVideos[index % sampleVideos.length],
-        thumbnailUrl: 'https://picsum.photos/640/360?random=${index + 50}',
+        thumbnailUrl: 'https://picsum.photos/seed/$id/640/360',
         duration: const Duration(seconds: 15),
         width: 1920,
         height: 1080,
@@ -931,6 +940,8 @@ class PixabayApiService {
       partFile = File('$filePath.part');
 
       final request = http.Request('GET', Uri.parse(video.videoUrl));
+      request.headers['User-Agent'] =
+          'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
       final response =
           await http.Client().send(request).timeout(const Duration(seconds: 30));
       if (response.statusCode != 200) {

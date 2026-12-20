@@ -47,6 +47,21 @@ class _AboutSettingsSectionState extends ConsumerState<AboutSettingsSection> {
         ListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          leading: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Image.asset(
+              'assets/icons/app_icon.png',
+              width: 32,
+              height: 32,
+              fit: BoxFit.cover,
+            ),
+          ),
+          title: const Text('SlideUp'),
+          subtitle: const Text('Your All-in-One Media & AI Studio'),
+        ),
+        ListTile(
+          dense: true,
+          visualDensity: VisualDensity.compact,
           leading: const Icon(Icons.info_outline, size: 22),
           title: const Text('Version'),
           subtitle: Text(

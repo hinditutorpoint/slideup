@@ -28,8 +28,13 @@ final videoPlayerServiceProvider = Provider<VideoPlayerService>((ref) {
 
     try {
       debugPrint('🧹 Calling service.dispose()...');
-      service.dispose();
-      debugPrint('✅ VideoPlayerService disposed successfully by provider');
+      unawaited(
+        service.dispose().catchError((Object e, StackTrace st) {
+          debugPrint('❌ VideoPlayerService disposal error: $e');
+          debugPrint('❌ Stack trace: $st');
+        }),
+      );
+      debugPrint('✅ VideoPlayerService disposal scheduled by provider');
     } catch (e) {
       debugPrint('❌ VideoPlayerService disposal error: $e');
       debugPrint('❌ Stack trace: ${StackTrace.current}');
@@ -689,6 +694,33 @@ class VideoPlayerNotifier extends Notifier<VideoPlayerState> {
     }
   }
 
+  Future<void> setAudioFilter(String af) async {
+    if (isDisposed) return;
+    try {
+      await service.setAudioFilter(af);
+    } catch (e) {
+      debugPrint('❌ Set audio filter error: $e');
+    }
+  }
+
+  Future<void> setVideoFilter(String vf) async {
+    if (isDisposed) return;
+    try {
+      await service.setVideoFilter(vf);
+    } catch (e) {
+      debugPrint('❌ Set video filter error: $e');
+    }
+  }
+
+  Future<void> setGlslShader(String shaderPath) async {
+    if (isDisposed) return;
+    try {
+      await service.setGlslShader(shaderPath);
+    } catch (e) {
+      debugPrint('❌ Set GLSL shader error: $e');
+    }
+  }
+
   Future<void> setVideoTrack(mk.VideoTrack track) async {
     if (isDisposed) return;
     try {
@@ -886,59 +918,4 @@ final playlistInfoProvider =
 final playerSettingsProvider = FutureProvider<PlayerSettings>((ref) async {
   ref.keepAlive();
   return SettingsStorageService.loadPlayerSettings();
-});
-
-// ═══════════════════════════════════════════════════════
-// ✅ AUTO-DISPOSE SAFE PROVIDERS (DISABLED)
-// ═══════════════════════════════════════════════════════
-
-// Note: Auto-dispose providers are disabled to prevent premature disposal
-// Use the regular providers (videoPlayerServiceProvider, videoPlayerInitProvider) instead
-
-/// Auto-dispose safe video player provider that prevents premature disposal
-/// ⚠️ DISABLED: Use videoPlayerServiceProvider instead
-final videoPlayerAutoDisposeProvider = Provider.autoDispose<VideoPlayerService>(
-  (ref) {
-    final service = VideoPlayerService();
-
-    // Keep the service alive while it's being used
-    ref.keepAlive();
-
-    ref.onDispose(() {
-      debugPrint('🧹 Auto-dispose: Disposing VideoPlayerService...');
-      try {
-        // Only dispose if service is not playing
-        if (service.state.isPlaying) {
-          debugPrint('⚠️ Video is playing, scheduling disposal...');
-          // Schedule disposal after a short delay
-          Future.delayed(const Duration(seconds: 2), () {
-            if (!service.isDisposed) {
-              service.dispose();
-              debugPrint('✅ VideoPlayerService disposed after delay');
-            }
-          });
-        } else {
-          service.dispose();
-          debugPrint('✅ VideoPlayerService disposed immediately');
-        }
-      } catch (e) {
-        debugPrint('❌ Auto-dispose error: $e');
-      }
-    });
-
-    return service;
-  },
-);
-
-/// Auto-dispose safe init provider
-/// ⚠️ DISABLED: Use videoPlayerInitProvider instead
-final videoPlayerAutoInitProvider = FutureProvider.autoDispose<void>((
-  ref,
-) async {
-  final service = ref.watch(videoPlayerAutoDisposeProvider);
-  if (!service.isInitialized && !service.isDisposed) {
-    debugPrint('🎬 Auto-dispose: Initializing VideoPlayerService...');
-    await service.initialize();
-    debugPrint('✅ Auto-dispose: VideoPlayerService initialized');
-  }
 });

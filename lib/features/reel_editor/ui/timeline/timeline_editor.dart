@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/playback_provider.dart';
+import '../../providers/overlay_provider.dart';
+import '../../providers/selection_provider.dart';
 import '../../engine/preview_engine.dart';
 import '../../providers/timeline_provider.dart';
 import '../../models/reel_project.dart';
@@ -21,15 +23,13 @@ class TimelineEditor extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final tlState = ref.watch(reelTimelineProvider);
     final tl = ref.read(reelTimelineProvider.notifier);
-    final project = tl.project;
+    final project = ref.watch(overlayProvider) ?? tl.project;
 
-    // Slider and ruler require a strictly positive range. A freshly imported
-    // or zero-trim project can report 0ms, which would assert/crash the widget.
     final safeDuration = duration > Duration.zero
         ? duration
         : const Duration(seconds: 1);
 
-    final pps = 60 * tlState.zoomLevel; // 60 px/sec base
+    final pps = 60 * tlState.zoomLevel;
     final clips = project?.videoTracks ?? const <ReelVideoTrack>[];
 
     void scrub(Duration pos) {
@@ -39,117 +39,182 @@ class TimelineEditor extends ConsumerWidget {
       engine?.seekPosition(target);
     }
 
-    final content = Column(
+    Widget miniBtn(IconData icon, String tip, VoidCallback? onTap) => Tooltip(
+          message: tip,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(6),
+            child: SizedBox(
+              width: 28,
+              height: 26,
+              child: Icon(
+                icon,
+                size: 16,
+                color: onTap != null ? Colors.white70 : Colors.white24,
+              ),
+            ),
+          ),
+        );
+
+    Widget zoomBtn(String label, VoidCallback onTap) => InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(6),
+          child: Container(
+            height: 24,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: Colors.white12),
+            ),
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 10,
+                color: Colors.white70,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        );
+
+    return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // Zoom controls — Wrap avoids overflow.
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        // Compact toolbar row
+        SizedBox(
+          height: 28,
           child: Row(
             children: [
-              Expanded(
-                child: Wrap(
-                  spacing: 6,
-                  children: [
-                    ActionChip(
-                      label: const Text('−'),
-                      onPressed: () =>
-                          tl.setZoom(tlState.zoomLevel - 0.25),
-                    ),
-                    ActionChip(
-                      label: Text('${tlState.zoomLevel.toStringAsFixed(1)}x'),
-                      onPressed: () {},
-                    ),
-                    ActionChip(
-                      label: const Text('+'),
-                      onPressed: () =>
-                          tl.setZoom(tlState.zoomLevel + 0.25),
-                    ),
-                  ],
+              zoomBtn('−', () => tl.setZoom(tlState.zoomLevel - 0.25)),
+              const SizedBox(width: 4),
+              Text(
+                '${tlState.zoomLevel.toStringAsFixed(1)}x',
+                style: const TextStyle(
+                  fontSize: 10,
+                  color: Colors.white60,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        icon: const Icon(Icons.content_cut, size: 18),
-                        tooltip: 'Split at playhead',
-                        onPressed: tl.splitAtPlayhead,
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.copy, size: 18),
-                        tooltip: 'Duplicate',
-                        onPressed: tlState.selectedId == null
-                            ? null
-                            : () => tl.duplicateClip(tlState.selectedId!),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.delete_outline, size: 18),
-                        tooltip: 'Delete',
-                        onPressed: tlState.selectedId == null
-                            ? null
-                            : () => tl.deleteClip(tlState.selectedId!),
-                      ),
-                    ],
-                  ),
+              const SizedBox(width: 4),
+              zoomBtn('+', () => tl.setZoom(tlState.zoomLevel + 0.25)),
+              const Spacer(),
+              miniBtn(Icons.content_cut_rounded, 'Split at playhead',
+                  tl.splitAtPlayhead),
+              miniBtn(
+                Icons.copy_rounded,
+                'Copy',
+                tlState.selectedId == null
+                    ? null
+                    : () {
+                        final ok = tl.copySelected(tlState.selectedId!);
+                        if (ok && context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Copied — tap Paste to place at playhead'),
+                              duration: Duration(milliseconds: 1200),
+                            ),
+                          );
+                        }
+                      },
+              ),
+              if (tlState.hasClipboard)
+                miniBtn(
+                  Icons.paste_rounded,
+                  'Paste',
+                  () {
+                    final pastedId = tl.pasteAtPlayhead();
+                    final copied = tlState.copiedObject;
+                    if (pastedId != null && copied != null) {
+                      final type = copied is ReelVideoTrack
+                          ? ReelSelectionType.clip
+                          : copied is ReelAudioTrack
+                              ? ReelSelectionType.audio
+                              : copied is ReelOverlayTrack
+                                  ? ReelSelectionType.overlay
+                                  : copied is ReelTextLayer
+                                      ? ReelSelectionType.text
+                                      : copied is ReelStickerLayer
+                                          ? ReelSelectionType.sticker
+                                          : ReelSelectionType.shape;
+                      ref.read(selectionProvider.notifier).select(pastedId, type);
+                    }
+                  },
                 ),
+              miniBtn(
+                Icons.delete_outline_rounded,
+                'Delete',
+                tlState.selectedId == null
+                    ? null
+                    : () {
+                        final deleted = tl.deleteSelected(tlState.selectedId!);
+                        if (deleted) {
+                          ref.read(selectionProvider.notifier).clear();
+                        }
+                      },
               ),
             ],
           ),
         ),
+        const SizedBox(height: 4),
         TimelineRuler(
           duration: safeDuration,
           pixelsPerSecond: pps,
           position: tlState.currentPosition,
         ),
-        SizedBox(
-          height: 56,
-          child: Stack(
-            children: [
-              TimelineTrack(clips: clips, pps: pps),
-              // Isolated playhead repaint.
-              RepaintBoundary(
-                child: Positioned(
-                  left: tlState.currentPosition.inMilliseconds / 1000 * pps - 1,
+        const SizedBox(height: 2),
+        // Scrollable compact multi-lane tracks
+        Expanded(
+          child: SingleChildScrollView(
+            child: Stack(
+              children: [
+                TimelineTrack(
+                  clips: clips,
+                  pps: pps,
+                  audioClips: project?.audioTracks,
+                  textLayers: project?.textLayers,
+                  overlays: project?.overlayTracks,
+                  stickers: project?.stickerLayers,
+                  shapes: project?.shapeLayers,
+                ),
+                Positioned(
+                  left: 48 +
+                      (tlState.currentPosition.inMilliseconds / 1000 * pps),
                   top: 0,
                   bottom: 0,
-                  child: Container(
-                    width: 2,
-                    color: Theme.of(context).colorScheme.error,
+                  child: IgnorePointer(
+                    child: Container(
+                      width: 1.5,
+                      color: Theme.of(context).colorScheme.error,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
-        Slider(
-          value: tlState.currentPosition.inMilliseconds.toDouble().clamp(
-            0.0,
-            safeDuration.inMilliseconds.toDouble(),
+        // Slim scrubber bar
+        SizedBox(
+          height: 22,
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 2.5,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 11),
+            ),
+            child: Slider(
+              value: tlState.currentPosition.inMilliseconds.toDouble().clamp(
+                    0.0,
+                    safeDuration.inMilliseconds.toDouble(),
+                  ),
+              min: 0,
+              max: safeDuration.inMilliseconds.toDouble(),
+              onChanged: (v) => scrub(Duration(milliseconds: v.round())),
+            ),
           ),
-          min: 0,
-          max: safeDuration.inMilliseconds.toDouble(),
-          onChanged: (v) => scrub(Duration(milliseconds: v.round())),
         ),
       ],
-    );
-
-    // The host panel caps this widget's height. A plain Column overflows on
-    // short screens (RenderFlex overflow), so let the content scroll while
-    // still filling the available height when it is shorter.
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final minH = constraints.hasBoundedHeight ? constraints.maxHeight : 0.0;
-        return SingleChildScrollView(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: minH),
-            child: content,
-          ),
-        );
-      },
     );
   }
 }

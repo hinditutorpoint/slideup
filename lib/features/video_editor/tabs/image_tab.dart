@@ -120,7 +120,7 @@ class _ImageTabState extends State<ImageTab>
 
       if (mounted) {
         setState(() {
-          _images = images;
+          _images = _mergeDownloadedState(images);
           _isLoading = false;
           _currentPage = 1;
         });
@@ -151,7 +151,7 @@ class _ImageTabState extends State<ImageTab>
 
       if (images.isNotEmpty && mounted) {
         setState(() {
-          _images.addAll(images);
+          _images.addAll(_mergeDownloadedState(images));
           _currentPage++;
         });
       }
@@ -165,10 +165,30 @@ class _ImageTabState extends State<ImageTab>
   Future<void> _loadDownloadedImages() async {
     try {
       final downloaded = await _apiService.getDownloadedImages();
-      if (mounted) setState(() => _downloadedImages = downloaded);
+      if (mounted) {
+        setState(() {
+          _downloadedImages = downloaded;
+          _images = _mergeDownloadedState(_images);
+        });
+      }
     } catch (e) {
       debugPrint('❌ Load downloaded error: $e');
     }
+  }
+
+  List<StockImage> _mergeDownloadedState(List<StockImage> images) {
+    final byId = <String, String>{
+      for (final d in _downloadedImages)
+        if (d.localPath != null && d.localPath!.isNotEmpty) d.id: d.localPath!,
+    };
+    if (byId.isEmpty) return images;
+    return images.map((img) {
+      final localPath = byId[img.id];
+      if (localPath != null) {
+        return img.copyWith(localPath: localPath, isDownloaded: true);
+      }
+      return img;
+    }).toList();
   }
 
   @override

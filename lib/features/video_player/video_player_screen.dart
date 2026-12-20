@@ -182,11 +182,11 @@ class _VideoPlayerScreenState extends ConsumerState<VideoPlayerScreen> {
     debugPrint('🧹 Disposing VideoPlayerScreen...');
     _pipActionSub?.cancel();
     _pipActionSub = null;
-    _stopPlayerSafely();
+    unawaited(_stopPlayerSafely());
     super.dispose();
   }
 
-  void _stopPlayerSafely() async {
+  Future<void> _stopPlayerSafely() async {
     if (_isExiting) return;
     try {
       debugPrint('🧹 Stopping player safely...');

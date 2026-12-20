@@ -39,6 +39,10 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
 
   ReelProject? undo(ReelProject current) {
     if (!state.canUndo) return null;
+    // A new edit after undo/redo must never coalesce into the entry that was
+    // pushed before the undo, otherwise that edit is silently swallowed.
+    _lastPush = null;
+    _lastId = null;
     final prev = state.undoStack.last;
     final newUndo = [...state.undoStack]..removeLast();
     final newRedo = [...state.redoStack, current];
@@ -48,6 +52,8 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
 
   ReelProject? redo(ReelProject current) {
     if (!state.canRedo) return null;
+    _lastPush = null;
+    _lastId = null;
     final next = state.redoStack.last;
     final newRedo = [...state.redoStack]..removeLast();
     final newUndo = [...state.undoStack, current];

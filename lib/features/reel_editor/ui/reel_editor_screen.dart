@@ -1,10 +1,12 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'package:disk_space_plus/disk_space_plus.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import '../engine/preview_engine.dart';
 import '../models/canvas_preset.dart';
 import '../models/reel_project.dart';
@@ -18,11 +20,30 @@ import '../providers/audio_provider.dart';
 import '../providers/selection_provider.dart';
 import '../providers/export_provider.dart';
 import '../core/validation/numeric_guard.dart';
+import '../core/errors/reel_exceptions.dart';
+import '../services/media_import_service.dart';
 import 'preview/preview_canvas.dart';
 import 'sheets/text_sheet.dart';
 import 'sheets/image_sheet.dart';
 import 'sheets/clip_edit_sheet.dart';
+import 'sheets/projects_sheet.dart';
+import 'sheets/asset_chooser_sheet.dart';
 import 'panels/properties_panel.dart';
+import 'panels/layers_panel.dart';
+import 'panels/transition_panel.dart';
+import '../../ai_models/models/ai_model_spec.dart';
+import '../../ai_models/models/ai_edit_action.dart';
+import '../../ai_models/services/ai_edit_planner_service.dart';
+import '../../ai_models/services/ai_media_service.dart';
+import '../../ai_models/services/vision_onnx_service.dart';
+import '../../ai_models/services/ai_model_manager.dart';
+import '../models/text_preset.dart';
+import '../../speaker_player/screens/models_screen.dart';
+import '../../speaker_player/services/tts_service.dart';
+import '../../speaker_player/tts_controller.dart';
+import '../../speaker_player/providers/model_download_provider.dart';
+import '../../speaker_player/models/download_model.dart';
+import '../../../screens/settings_screen.dart';
 import 'canvas/canvas_editor.dart';
 import 'timeline/timeline_editor.dart';
 
@@ -32,11 +53,13 @@ enum _Tool {
   none,
   trim,
   text,
-  sticker,
-  audio,
+  assets,
   filter,
   speed,
   canvas,
+  layers,
+  transition,
+  ai,
   tracks,
   properties,
 }
@@ -64,18 +87,22 @@ class ReelEditorScreen extends ConsumerStatefulWidget {
 }
 
 class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final PreviewEngine _engine;
   late final AnimationController _panelCtrl;
   late final Animation<double> _panelAnim;
   _Tool _tool = _Tool.none;
   bool _loaded = false;
   bool _loading = false;
+  bool _aiBusy = false;
+  String? _aiStatus;
   String _selectedFilter = 'None';
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _setWakelock(true);
     _engine = PreviewEngine();
     _panelCtrl = AnimationController(
       vsync: this,
@@ -124,6 +151,25 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
     try {
       final notifier = ref.read(reelTimelineProvider.notifier);
       final existingProj = notifier.project;
+
+      // Probe streams/codec/fps first: a file without a video stream or a
+      // wildly variable frame rate should be reported now, not deep in FFmpeg.
+      final probe = await MediaImportService().probe(path);
+      if (probe != null) {
+        if (!probe.hasVideo) {
+          throw const MediaImportException('no_video', 'No video stream found');
+        }
+        if (probe.variableFrameRate && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Variable frame rate (${probe.fps?.toStringAsFixed(1) ?? '?'} fps avg) - timing may drift',
+              ),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
+      }
 
       if (append && existingProj != null && existingProj.videoTracks.isNotEmpty) {
         final probe = PreviewEngine();
@@ -200,7 +246,7 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
       setState(() => _loading = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Failed to load video: $e'),
+          content: Text('Failed to load video: ${MediaImportService.friendly(e)}'),
           backgroundColor: _kDanger,
         ),
       );
@@ -255,6 +301,16 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
       for (final f in result.files) {
         final path = f.path;
         if (path == null) continue;
+        try {
+          await MediaImportService().validate(path);
+          final probe = await MediaImportService().probe(path);
+          // Skip files ffprobe proves have no audio stream; a null probe is
+          // inconclusive and still allowed through.
+          if (probe != null && !probe.hasAudio) continue;
+        } on MediaImportException catch (e) {
+          debugPrint('audio import skipped: ${e.code} ${e.message}');
+          continue;
+        }
         added.add(
           ReelAudioTrack(
             id: '${DateTime.now().microsecondsSinceEpoch}_${added.length}',
@@ -264,7 +320,13 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
           ),
         );
       }
-      if (added.isEmpty) return;
+      if (added.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No valid audio files selected')),
+        );
+        return;
+      }
       final updated = proj.copyWith(audioTracks: [...proj.audioTracks, ...added]);
       notifier.updateProject(updated);
       HapticFeedback.selectionClick();
@@ -286,20 +348,29 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
     }
   }
 
-  void _removeAudioTrack(String id) {
-    final notifier = ref.read(reelTimelineProvider.notifier);
-    final proj = notifier.project;
-    if (proj == null) return;
-    notifier.updateProject(
-      proj.copyWith(
-        audioTracks: proj.audioTracks.where((a) => a.id != id).toList(),
-      ),
-    );
-    HapticFeedback.selectionClick();
+  void _setWakelock(bool enable) {
+    final future = enable ? WakelockPlus.enable() : WakelockPlus.disable();
+    future.catchError((Object e) {
+      debugPrint('Failed to ${enable ? 'enable' : 'disable'} wakelock: $e');
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (state == AppLifecycleState.resumed) {
+      _setWakelock(true);
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      _setWakelock(false);
+    }
   }
 
   @override
   void dispose() {
+    _setWakelock(false);
+    WidgetsBinding.instance.removeObserver(this);
     // Detach every callback that can outlive this widget. Otherwise a late
     // player tick or provider edit can call ref.read on a disposed ref.
     _engine.onPositionChanged = null;
@@ -308,9 +379,26 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
       ref.read(overlayProvider.notifier).onChanged = null;
       ref.read(audioProvider.notifier).onChanged = null;
     } catch (_) {}
+    // Persist the last debounced edits before the editor goes away: dispose
+    // runs after the route pops, but the autosave provider is app-scoped.
+    try {
+      ref.read(autosaveProvider).flush();
+    } catch (_) {}
     _engine.dispose();
     _panelCtrl.dispose();
     super.dispose();
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    // Android may kill the process right after this signal: persist the
+    // debounced edits and drop cached images while we still can.
+    try {
+      ref.read(autosaveProvider).flush();
+    } catch (_) {}
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    super.didHaveMemoryPressure();
   }
 
   void _tap(_Tool t) {
@@ -366,6 +454,223 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
     );
   }
 
+  void _openProjectsSheet() {
+    showReelProjectsSheet(
+      context,
+      ref,
+      onOpenProject: _openSavedProject,
+      onClearWorkspace: _clearWorkspace,
+    );
+  }
+
+  Future<void> _openSavedProject(ReelProject proj) async {
+    if (!mounted) return;
+    final repo = ref.read(reelProjectRepositoryProvider);
+    var toOpen = proj;
+    final recovered = repo.loadAutosave(proj.id);
+    if (recovered != null && recovered.modifiedAt.isAfter(proj.modifiedAt)) {
+      final restore = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: _kSurfaceElevated,
+          title: const Text('Unsaved changes found',
+              style: TextStyle(color: Colors.white, fontSize: 16)),
+          content: Text(
+            'A crash-recovery autosave of "${proj.name}" is newer than the saved project. Restore it?',
+            style: const TextStyle(color: Colors.white70, fontSize: 13),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Discard'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Restore'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (restore == true) {
+        toOpen = recovered;
+      } else {
+        await repo.clearAutosave(proj.id);
+      }
+    }
+    if (!mounted) return;
+    // Media paths come from the project file, so check them before opening:
+    // a missing source should warn now instead of failing the FFmpeg export.
+    final missing = <String>[];
+    for (final v in toOpen.videoTracks) {
+      if (v.sourcePath.isNotEmpty && !await File(v.sourcePath).exists()) {
+        missing.add(v.sourcePath);
+      }
+    }
+    for (final a in toOpen.audioTracks) {
+      if (a.sourcePath.isNotEmpty && !await File(a.sourcePath).exists()) {
+        missing.add(a.sourcePath);
+      }
+    }
+    for (final o in toOpen.overlayTracks) {
+      if (o.imagePath.isNotEmpty && !await File(o.imagePath).exists()) {
+        missing.add(o.imagePath);
+      }
+    }
+    if (!mounted) return;
+    if (missing.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${missing.length} media file(s) missing - affected clips will be skipped on export',
+          ),
+          backgroundColor: _kDanger,
+        ),
+      );
+    }
+    // A marker left behind by a killed process means the last export never
+    // finished; FFmpeg cannot resume, so just tell the user.
+    final exportMarker = repo.readExportMarker();
+    if (exportMarker != null &&
+        exportMarker['projectId'] == toOpen.id &&
+        mounted) {
+      await repo.clearExportMarker();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Your last export was interrupted')),
+      );
+    }
+    setState(() => _loading = true);
+    try {
+      ref.read(historyProvider.notifier).clear();
+      ref.read(selectionProvider.notifier).clear();
+      ref.read(reelTimelineProvider.notifier).loadProject(toOpen);
+      ref.read(overlayProvider.notifier).load(toOpen);
+      ref.read(audioProvider.notifier).load(toOpen);
+      ref.read(canvasProvider.notifier).setPreset(toOpen.canvas.preset);
+      _engine.setProject(toOpen);
+
+      if (toOpen.videoTracks.isNotEmpty) {
+        final firstPath = toOpen.videoTracks.first.sourcePath;
+        if (firstPath.isNotEmpty && await File(firstPath).exists()) {
+          await _engine.load(firstPath);
+        }
+      }
+      if (!mounted) return;
+      ref.read(playbackProvider.notifier).setDuration(toOpen.computedDuration);
+      setState(() {
+        _loaded = toOpen.videoTracks.isNotEmpty;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to open project: $e')),
+      );
+    }
+  }
+
+  Future<void> _clearWorkspace() async {
+    await _engine.pause();
+    final fresh = ReelProject.create('Untitled Reel');
+    ref.read(historyProvider.notifier).clear();
+    ref.read(selectionProvider.notifier).clear();
+    ref.read(reelTimelineProvider.notifier).loadProject(fresh);
+    ref.read(overlayProvider.notifier).load(fresh);
+    ref.read(audioProvider.notifier).load(fresh);
+    ref.read(playbackProvider.notifier).setDuration(Duration.zero);
+    if (!mounted) return;
+    setState(() {
+      _loaded = false;
+      _loading = false;
+      _selectedFilter = 'None';
+    });
+  }
+
+  Future<void> _openAssetChooser() async {
+    final picked = await showAssetChooserSheet(context);
+    if (picked == null || !mounted) return;
+    final notifier = ref.read(reelTimelineProvider.notifier);
+    switch (picked.kind) {
+      case AssetKind.video:
+        for (int i = 0; i < picked.paths.length; i++) {
+          await _loadVideo(
+            picked.paths[i],
+            append: _loaded || i > 0,
+          );
+        }
+      case AssetKind.image:
+        final proj = notifier.project;
+        if (proj == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Import a video first to add images')),
+          );
+          return;
+        }
+        final pos = ref.read(reelTimelineProvider).currentPosition;
+        final total = proj.computedDuration > Duration.zero
+            ? proj.computedDuration
+            : const Duration(seconds: 10);
+        final end = (pos + const Duration(seconds: 4)) <= total
+            ? pos + const Duration(seconds: 4)
+            : total;
+        final maxZ = [
+          0,
+          for (final o in proj.overlayTracks) o.zIndex,
+          for (final s in proj.stickerLayers) s.zIndex,
+          for (final t in proj.textLayers) t.zIndex,
+        ].reduce(math.max);
+        final stamp = DateTime.now().microsecondsSinceEpoch;
+        final added = [
+          for (int i = 0; i < picked.paths.length; i++)
+            ReelOverlayTrack(
+              id: 'img_${stamp}_$i',
+              imagePath: picked.paths[i],
+              startTime: pos,
+              endTime: end > pos ? end : pos + const Duration(seconds: 3),
+              zIndex: maxZ + 1 + i,
+            ),
+        ];
+        notifier.updateProject(
+          proj.copyWith(overlayTracks: [...proj.overlayTracks, ...added]),
+        );
+      case AssetKind.audio:
+        final proj = notifier.project;
+        if (proj == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Import a video first to add audio')),
+          );
+          return;
+        }
+        final pos = ref.read(reelTimelineProvider).currentPosition;
+        final defaultEnd = proj.computedDuration > Duration.zero
+            ? proj.computedDuration
+            : const Duration(seconds: 30);
+        final stamp = DateTime.now().microsecondsSinceEpoch;
+        final added = [
+          for (int i = 0; i < picked.paths.length; i++)
+            ReelAudioTrack(
+              id: 'aud_${stamp}_$i',
+              sourcePath: picked.paths[i],
+              startTime: pos,
+              trimEnd: (picked.durations != null &&
+                      i < picked.durations!.length &&
+                      picked.durations![i] > Duration.zero)
+                  ? picked.durations![i]
+                  : defaultEnd,
+            ),
+        ];
+        notifier.updateProject(
+          proj.copyWith(audioTracks: [...proj.audioTracks, ...added]),
+        );
+      case AssetKind.sticker:
+        for (final asset in picked.paths) {
+          _addSticker(asset);
+        }
+    }
+  }
+
   Widget _portrait() => Column(
         children: [
           _TopBar(
@@ -373,7 +678,8 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
             onBack: () => Navigator.maybePop(context),
             onUndo: _undo,
             onRedo: _redo,
-            onImport: _pickVideo,
+            onProjects: _openProjectsSheet,
+            onImport: _openAssetChooser,
           ),
           Expanded(child: _canvas()),
           _PlaybackBar(engine: _engine),
@@ -397,7 +703,8 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
                   onBack: () => Navigator.maybePop(context),
                   onUndo: _undo,
                   onRedo: _redo,
-                  onImport: _pickVideo,
+                  onProjects: _openProjectsSheet,
+                  onImport: _openAssetChooser,
                 ),
                 Expanded(child: _canvas()),
                 _PlaybackBar(engine: _engine),
@@ -469,6 +776,12 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
                   ),
                 ),
               ),
+            const Positioned(
+              left: 10,
+              right: 10,
+              bottom: 10,
+              child: _ExportProgressPill(),
+            ),
           ],
         ),
       ),
@@ -487,7 +800,12 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
       constraints: switch (_tool) {
         // Tight height + scrollable children prevents RenderFlex overflow on
         // short screens for the newly wired full-height panels.
-        _Tool.canvas || _Tool.tracks || _Tool.properties => const BoxConstraints(
+        _Tool.canvas ||
+        _Tool.layers ||
+        _Tool.transition ||
+        _Tool.tracks ||
+        _Tool.properties =>
+          const BoxConstraints(
             minHeight: 230,
             maxHeight: 230,
           ),
@@ -498,12 +816,14 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
         child: switch (_tool) {
           _Tool.trim => _trimP(),
           _Tool.text => _textP(),
-          _Tool.sticker => _stickerP(),
-          _Tool.audio => _audioP(),
+          _Tool.assets => _assetsP(),
           _Tool.filter => _filterP(),
           _Tool.speed => _speedP(),
           // Previously-unwired modules are now reachable from the tool dock.
           _Tool.canvas => CanvasEditor(engine: _engine),
+          _Tool.layers => LayersPanel(onClose: () => _tap(_tool)),
+          _Tool.transition => TransitionPanel(onClose: () => _tap(_tool)),
+          _Tool.ai => _aiP(),
           _Tool.tracks => TimelineEditor(
               duration:
                   ref.watch(reelTimelineProvider.notifier).project?.computedDuration ??
@@ -635,54 +955,6 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
         ],
       );
 
-  static const List<String> _bundledStickers = [
-    // Reactions & Vibes
-    'assets/stickers/fire.png',
-    'assets/stickers/sparkles.png',
-    'assets/stickers/star.png',
-    'assets/stickers/lightning.png',
-    'assets/stickers/hundred.png',
-    'assets/stickers/check.png',
-    'assets/stickers/party.png',
-    'assets/stickers/confetti.png',
-    'assets/stickers/rocket.png',
-    'assets/stickers/crown.png',
-    'assets/stickers/trophy.png',
-    'assets/stickers/gem.png',
-    'assets/stickers/gift.png',
-    // Emojis & Faces
-    'assets/stickers/smile.png',
-    'assets/stickers/laugh.png',
-    'assets/stickers/love_eyes.png',
-    'assets/stickers/star_struck.png',
-    'assets/stickers/cool.png',
-    'assets/stickers/wink.png',
-    'assets/stickers/kiss.png',
-    'assets/stickers/halo.png',
-    'assets/stickers/mind_blown.png',
-    'assets/stickers/thinking.png',
-    'assets/stickers/shush.png',
-    'assets/stickers/shocked.png',
-    'assets/stickers/cry.png',
-    // Hearts & Hands
-    'assets/stickers/heart.png',
-    'assets/stickers/sparkling_heart.png',
-    'assets/stickers/two_hearts.png',
-    'assets/stickers/broken_heart.png',
-    'assets/stickers/clap.png',
-    'assets/stickers/thumbs_up.png',
-    'assets/stickers/folded_hands.png',
-    'assets/stickers/flex.png',
-    'assets/stickers/wave.png',
-    'assets/stickers/eyes.png',
-    // Lifestyle & Media
-    'assets/stickers/music.png',
-    'assets/stickers/headphones.png',
-    'assets/stickers/camera.png',
-    'assets/stickers/rainbow.png',
-    'assets/stickers/coffee.png',
-  ];
-
   void _addSticker(String assetPath) {
     final notifier = ref.read(reelTimelineProvider.notifier);
     final proj = notifier.project;
@@ -700,12 +972,18 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
     final end = (pos + const Duration(seconds: 3)) <= total
         ? pos + const Duration(seconds: 3)
         : total;
+    final maxZ = [
+      0,
+      for (final o in proj.overlayTracks) o.zIndex,
+      for (final s in proj.stickerLayers) s.zIndex,
+      for (final t in proj.textLayers) t.zIndex,
+    ].reduce(math.max);
     final layer = ReelStickerLayer(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
       asset: assetPath,
       startTime: pos,
       endTime: end > pos ? end : pos + const Duration(seconds: 2),
-      zIndex: proj.stickerLayers.length + 1,
+      zIndex: maxZ + 1,
     );
     notifier.updateProject(
       proj.copyWith(stickerLayers: [...proj.stickerLayers, layer]),
@@ -719,126 +997,260 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
     );
   }
 
-  Widget _stickerP() => Column(
+  Future<void> _pickLocalVideos() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.video,
+      allowMultiple: true,
+    );
+    if (result == null || result.files.isEmpty || !mounted) return;
+    final paths = result.files
+        .map((f) => f.path)
+        .whereType<String>()
+        .where((p) => p.isNotEmpty)
+        .toList();
+    for (int i = 0; i < paths.length; i++) {
+      await _loadVideo(paths[i], append: _loaded || i > 0);
+    }
+  }
+
+  Future<void> _pickPixabayVideo() async {
+    final video = await showPixabayVideoSheet(context);
+    if (video == null || !mounted) return;
+    final localPath = video.localPath;
+    if (localPath == null || localPath.isEmpty) return;
+    await _loadVideo(localPath, append: _loaded);
+  }
+
+  void _openImageSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: _kSurfaceElevated,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (_) => const ReelImageSheet(),
+    );
+  }
+
+  Future<void> _pickLocalSticker() async {
+    final asset = await showLocalStickersSheet(context);
+    if (asset != null && mounted) _addSticker(asset);
+  }
+
+  Future<void> _pickPixabaySticker() async {
+    final path = await showPixabayStickerSheet(context);
+    if (path == null || !mounted) return;
+    final notifier = ref.read(reelTimelineProvider.notifier);
+    final proj = notifier.project;
+    if (proj == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Import a video first to add stickers')),
+      );
+      return;
+    }
+    final pos = ref.read(reelTimelineProvider).currentPosition;
+    final total = proj.computedDuration > Duration.zero
+        ? proj.computedDuration
+        : const Duration(seconds: 10);
+    final end = (pos + const Duration(seconds: 4)) <= total
+        ? pos + const Duration(seconds: 4)
+        : total;
+    final maxZ = [
+      0,
+      for (final o in proj.overlayTracks) o.zIndex,
+      for (final s in proj.stickerLayers) s.zIndex,
+      for (final t in proj.textLayers) t.zIndex,
+    ].reduce(math.max);
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    notifier.updateProject(
+      proj.copyWith(
+        overlayTracks: [
+          ...proj.overlayTracks,
+          ReelOverlayTrack(
+            id: 'pxstk_$stamp',
+            imagePath: path,
+            startTime: pos,
+            endTime: end > pos ? end : pos + const Duration(seconds: 3),
+            scale: 0.65,
+            zIndex: maxZ + 1,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _assetGroup({
+    required IconData icon,
+    required String title,
+    required Color color,
+    required VoidCallback onLocal,
+    required VoidCallback onPixabay,
+  }) {
+    return Container(
+      width: 152,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: _kSurfaceElevated,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          _PanelHeader(title: 'Stickers & Images', onClose: () => _tap(_tool)),
-          const SizedBox(height: 10),
           Row(
             children: [
-              _ActionPill(
-                icon: Icons.add_photo_alternate_rounded,
-                label: 'Add Image',
-                onTap: () {
-                  showModalBottomSheet(
-                    context: context,
-                    isScrollControlled: true,
-                    useSafeArea: true,
-                    backgroundColor: _kSurfaceElevated,
-                    shape: const RoundedRectangleBorder(
-                      borderRadius:
-                          BorderRadius.vertical(top: Radius.circular(18)),
-                    ),
-                    builder: (_) => const ReelImageSheet(),
-                  );
-                },
+              Icon(icon, size: 15, color: color),
+              const SizedBox(width: 5),
+              Text(
+                title,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ],
           ),
           const SizedBox(height: 8),
-          SizedBox(
-            height: 58,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: _bundledStickers.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (_, i) {
-                final asset = _bundledStickers[i];
-                return GestureDetector(
-                  onTap: () => _addSticker(asset),
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(7),
+                  onTap: onLocal,
                   child: Container(
-                    width: 54,
-                    height: 54,
-                    padding: const EdgeInsets.all(6),
+                    padding: const EdgeInsets.symmetric(vertical: 5),
+                    alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: _kSurfaceElevated,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: _kBorder),
+                      color: Colors.white.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(7),
                     ),
-                    child: Image.asset(
-                      asset,
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, __, ___) => const Icon(
-                        Icons.sticky_note_2_outlined,
-                        color: Colors.white38,
+                    child: const Text(
+                      'Device',
+                      style: TextStyle(color: Colors.white70, fontSize: 10.5),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(7),
+                  onTap: onPixabay,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 5),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Text(
+                      'Stock',
+                      style: TextStyle(
+                        color: color,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
-                );
-              },
-            ),
+                ),
+              ),
+            ],
           ),
         ],
-      );
+      ),
+    );
+  }
 
-  Widget _audioP() {
+  Widget _assetsP() {
     ref.watch(reelTimelineProvider);
-    final tracks = ref.read(reelTimelineProvider.notifier).project?.audioTracks ?? const [];
+    final tracks =
+        ref.read(reelTimelineProvider.notifier).project?.audioTracks ?? const [];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        _PanelHeader(
-          title: tracks.isEmpty ? 'Audio' : 'Audio (${tracks.length})',
-          onClose: () => _tap(_tool),
-        ),
-        const SizedBox(height: 10),
+        _PanelHeader(title: 'Assets', onClose: () => _tap(_tool)),
+        const SizedBox(height: 8),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
             children: [
-              _ActionPill(
-                icon: Icons.library_music_rounded,
-                label: 'Add Audio',
-                onTap: _importAudio,
+              _assetGroup(
+                icon: Icons.videocam_rounded,
+                title: 'Videos',
+                color: _kAccent,
+                onLocal: _pickLocalVideos,
+                onPixabay: _pickPixabayVideo,
               ),
-              for (final a in tracks) ...[
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: _kSurfaceElevated,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: _kAccent.withValues(alpha: 0.45)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.audiotrack_rounded, size: 14, color: _kAccent),
-                      const SizedBox(width: 5),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 110),
-                        child: Text(
-                          a.sourcePath.split(RegExp(r'[/\\]')).last,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: Colors.white70, fontSize: 11),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      GestureDetector(
-                        onTap: () => _removeAudioTrack(a.id),
-                        child: const Icon(Icons.close_rounded, size: 14, color: Colors.white54),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+              const SizedBox(width: 8),
+              _assetGroup(
+                icon: Icons.image_rounded,
+                title: 'Images',
+                color: const Color(0xFF06B6D4),
+                onLocal: _openImageSheet,
+                onPixabay: _openImageSheet,
+              ),
+              const SizedBox(width: 8),
+              _assetGroup(
+                icon: Icons.music_note_rounded,
+                title: tracks.isEmpty ? 'Audios' : 'Audios (${tracks.length})',
+                color: const Color(0xFFE040FB),
+                onLocal: _importAudio,
+                onPixabay: _importPixabayAudio,
+              ),
+              const SizedBox(width: 8),
+              _assetGroup(
+                icon: Icons.sticky_note_2_outlined,
+                title: 'Stickers',
+                color: const Color(0xFF10B981),
+                onLocal: _pickLocalSticker,
+                onPixabay: _pickPixabaySticker,
+              ),
             ],
           ),
         ),
       ],
+    );
+  }
+
+  Future<void> _importPixabayAudio() async {
+    final notifier = ref.read(reelTimelineProvider.notifier);
+    final proj = notifier.project;
+    if (proj == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Import a video first to add audio')),
+      );
+      return;
+    }
+    final track = await showPixabayMusicSheet(context);
+    if (!mounted || track == null) return;
+    final localPath = track.localPath;
+    if (localPath == null || localPath.isEmpty) return;
+
+    final latest = notifier.project ?? proj;
+    final pos = ref.read(reelTimelineProvider).currentPosition;
+    final defaultEnd = latest.computedDuration > Duration.zero
+        ? latest.computedDuration
+        : const Duration(seconds: 30);
+    final audioTrack = ReelAudioTrack(
+      id: 'pxb_${DateTime.now().microsecondsSinceEpoch}',
+      sourcePath: localPath,
+      startTime: pos,
+      trimEnd: track.duration > Duration.zero ? track.duration : defaultEnd,
+    );
+    notifier.updateProject(
+      latest.copyWith(audioTracks: [...latest.audioTracks, audioTrack]),
+    );
+    HapticFeedback.mediumImpact();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Added "${track.title}" to timeline'),
+        duration: const Duration(milliseconds: 1400),
+      ),
     );
   }
 
@@ -951,17 +1363,1223 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
       ],
     );
   }
+
+  void _openAiSettings() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const SettingsScreen()),
+    );
+  }
+
+  Future<void> _runAutoCaptions() async {
+    if (_aiBusy) return;
+    final notifier = ref.read(reelTimelineProvider.notifier);
+    final proj = notifier.project;
+    if (proj == null || proj.videoTracks.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Import a video first for Auto-Captions')),
+      );
+      return;
+    }
+
+    final readyEn = await AiMediaService.instance
+        .isModelReady(AiModelCategory.captions);
+    final readyMulti = await AiMediaService.instance
+        .isModelReady(AiModelCategory.captionsMulti);
+    if (!mounted) return;
+    if (!readyEn && !readyMulti) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Download Whisper Tiny (Hindi/Multi or EN) in Settings → AI Models',
+          ),
+          action: SnackBarAction(
+            label: 'Open',
+            onPressed: _openAiSettings,
+          ),
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _aiBusy = true;
+      _aiStatus = 'Generating captions...';
+    });
+
+    try {
+      final clip = proj.videoTracks.first;
+      final res = await AiMediaService.instance.generateCaptions(
+        videoPath: clip.sourcePath,
+      );
+      if (!mounted) return;
+
+      if (!res.success || res.data == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res.error ?? 'Auto-captions failed'),
+            backgroundColor: _kDanger,
+          ),
+        );
+        return;
+      }
+
+      final latest = notifier.project ?? proj;
+      final maxZ = [
+        0,
+        for (final o in latest.overlayTracks) o.zIndex,
+        for (final s in latest.stickerLayers) s.zIndex,
+        for (final t in latest.textLayers) t.zIndex,
+      ].reduce(math.max);
+
+      final added = <ReelTextLayer>[
+        for (int i = 0; i < res.data!.length; i++)
+          ReelTextLayer(
+            id: 'cap_${DateTime.now().microsecondsSinceEpoch}_$i',
+            text: res.data![i].text,
+            startTime: res.data![i].start,
+            endTime: res.data![i].end,
+            x: 0.5,
+            y: 0.82,
+            fontSize: 18,
+            color: 0xFFFFFFFF,
+            bgColor: 0xCC000000,
+            bold: true,
+            zIndex: maxZ + 1 + i,
+          ),
+      ];
+
+      notifier.updateProject(
+        latest.copyWith(textLayers: [...latest.textLayers, ...added]),
+      );
+      HapticFeedback.mediumImpact();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${added.length} caption segments added'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _aiBusy = false;
+          _aiStatus = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _runNoiseReduction() async {
+    if (_aiBusy) return;
+    final notifier = ref.read(reelTimelineProvider.notifier);
+    final proj = notifier.project;
+    if (proj == null || proj.videoTracks.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Import a video first for Noise Reduction')),
+      );
+      return;
+    }
+
+    final ready = await AiMediaService.instance
+        .isModelReady(AiModelCategory.noiseReduction);
+    if (!mounted) return;
+    if (!ready) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Download GTCRN model in Settings → AI Models first',
+          ),
+          action: SnackBarAction(
+            label: 'Open',
+            onPressed: _openAiSettings,
+          ),
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _aiBusy = true;
+      _aiStatus = 'Cleaning audio...';
+    });
+
+    try {
+      final clip = proj.videoTracks.first;
+      final dir = await getExternalStorageDirectory() ??
+          await getApplicationDocumentsDirectory();
+      final outDir = Directory('${dir.path}/ai_audio');
+      if (!await outDir.exists()) await outDir.create(recursive: true);
+      final outPath =
+          '${outDir.path}/denoised_${DateTime.now().millisecondsSinceEpoch}.m4a';
+
+      final res = await AiMediaService.instance.denoiseVideoAudio(
+        videoPath: clip.sourcePath,
+        outputM4aPath: outPath,
+      );
+      if (!mounted) return;
+
+      if (!res.success || res.data == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res.error ?? 'Noise reduction failed'),
+            backgroundColor: _kDanger,
+          ),
+        );
+        return;
+      }
+
+      final latest = notifier.project ?? proj;
+      final cleanedTrack = ReelAudioTrack(
+        id: 'denoise_${DateTime.now().microsecondsSinceEpoch}',
+        sourcePath: res.data!,
+        startTime: Duration.zero,
+        trimEnd: latest.computedDuration > Duration.zero
+            ? latest.computedDuration
+            : const Duration(seconds: 30),
+      );
+      final mutedClips = [
+        for (int i = 0; i < latest.videoTracks.length; i++)
+          i == 0 ? latest.videoTracks[i].copyWith(mute: true) : latest.videoTracks[i],
+      ];
+      notifier.updateProject(
+        latest.copyWith(
+          videoTracks: mutedClips,
+          audioTracks: [...latest.audioTracks, cleanedTrack],
+        ),
+      );
+      HapticFeedback.mediumImpact();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Noise removed! Cleaned audio track added.'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _aiBusy = false;
+          _aiStatus = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _handleVisionFeature(AiModelCategory category, String name) async {
+    final modelId = category == AiModelCategory.bgRemoval
+        ? 'bg_removal_u2netp'
+        : 'upscaling_realesrgan_x2';
+    final path = await AiModelManager.instance.getLocalPathIfDownloaded(modelId);
+    if (!mounted) return;
+    if (path == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Download $name model in Settings → AI Models'),
+          action: SnackBarAction(
+            label: 'Open',
+            onPressed: _openAiSettings,
+          ),
+        ),
+      );
+      return;
+    }
+    if (category != AiModelCategory.bgRemoval) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('$name is not available yet.'),
+          duration: const Duration(seconds: 4),
+        ),
+      );
+      return;
+    }
+
+    final selected = ref.read(selectionProvider);
+    final selectedOverlayId =
+        selected.type == ReelSelectionType.overlay ? selected.id : null;
+    final overlay = (ref.read(overlayProvider)?.overlayTracks ?? const [])
+        .where((o) {
+      if (selectedOverlayId == null) return true;
+      return o.id == selectedOverlayId;
+    }).firstOrNull;
+    final overlayPath = overlay?.imagePath ?? '';
+    if (overlayPath.isEmpty || !File(overlayPath).existsSync()) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Select an image overlay on the timeline first.'),
+        ),
+      );
+      return;
+    }
+
+    if (_aiBusy) return;
+    setState(() {
+      _aiBusy = true;
+      _aiStatus = 'Removing background';
+    });
+    try {
+      final bytes = await File(overlayPath).readAsBytes();
+      final png = await VisionOnnxService.instance.removeBackground(bytes, path);
+      if (!mounted) return;
+      final dir = await getTemporaryDirectory();
+      final outDir = Directory('${dir.path}/reel_image_fx');
+      if (!await outDir.exists()) await outDir.create(recursive: true);
+      final outPath =
+          '${outDir.path}/remove_bg_${DateTime.now().microsecondsSinceEpoch}.png';
+      await File(outPath).writeAsBytes(png, flush: true);
+      if (!mounted) return;
+      ref.read(overlayProvider.notifier).replaceOverlay(overlay!.id, outPath);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Background removed'),
+          duration: Duration(milliseconds: 1400),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Background removal failed: $e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _aiBusy = false;
+          _aiStatus = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _runRemoveSilence() async {
+    if (_aiBusy) return;
+    final notifier = ref.read(reelTimelineProvider.notifier);
+    final proj = notifier.project;
+    if (proj == null || proj.videoTracks.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Import a video first to remove silence')),
+      );
+      return;
+    }
+
+    final ready =
+        await AiMediaService.instance.isModelReady(AiModelCategory.vad);
+    if (!mounted) return;
+    if (!ready) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Download Auto-Cut Silence (Silero VAD) in Settings → AI Models',
+          ),
+          action: SnackBarAction(
+            label: 'Open',
+            onPressed: _openAiSettings,
+          ),
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _aiBusy = true;
+      _aiStatus = 'Detecting pauses...';
+    });
+
+    try {
+      final clip = proj.videoTracks.first;
+      final res = await AiMediaService.instance.detectSpeechSpans(
+        videoPath: clip.sourcePath,
+      );
+      if (!mounted) return;
+
+      if (!res.success || res.data == null || res.data!.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res.error ?? 'No speech segments found'),
+            backgroundColor: _kDanger,
+          ),
+        );
+        return;
+      }
+
+      // Build sequential trimmed jump-cut clips for every speech span.
+      final newClips = <ReelVideoTrack>[];
+      Duration cursor = Duration.zero;
+      final stamp = DateTime.now().microsecondsSinceEpoch;
+      for (int i = 0; i < res.data!.length; i++) {
+        final span = res.data![i];
+        final start = span.start < Duration.zero ? Duration.zero : span.start;
+        final end = span.end > clip.sourceDuration
+            ? clip.sourceDuration
+            : span.end;
+        if (end <= start) continue;
+        final piece = clip.copyWith(
+          id: 'vad_${stamp}_$i',
+          startTime: cursor,
+          trimStart: start,
+          trimEnd: end,
+        );
+        newClips.add(piece);
+        cursor += piece.trimmedDuration;
+      }
+
+      if (newClips.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No valid clips after silence removal')),
+        );
+        return;
+      }
+
+      final latest = notifier.project ?? proj;
+      final remaining = latest.videoTracks.length > 1
+          ? latest.videoTracks.sublist(1)
+          : const <ReelVideoTrack>[];
+      final combined = [...newClips, ...remaining];
+      // Reflow remaining clips sequentially.
+      Duration flow = Duration.zero;
+      final reflowed = <ReelVideoTrack>[];
+      for (final c in combined) {
+        final shifted = c.copyWith(startTime: flow);
+        reflowed.add(shifted);
+        flow += shifted.trimmedDuration;
+      }
+
+      notifier.updateProject(latest.copyWith(videoTracks: reflowed));
+      ref.read(playbackProvider.notifier).setDuration(flow);
+      HapticFeedback.mediumImpact();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Removed silence! Split into ${newClips.length} speech clips.',
+          ),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _aiBusy = false;
+          _aiStatus = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _runDetectSounds() async {
+    if (_aiBusy) return;
+    final proj = ref.read(reelTimelineProvider.notifier).project;
+    if (proj == null || proj.videoTracks.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Import a video first to detect sounds')),
+      );
+      return;
+    }
+
+    final ready = await AiMediaService.instance
+        .isModelReady(AiModelCategory.audioTagging);
+    if (!mounted) return;
+    if (!ready) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Download Sound Detection (CED Tiny) in Settings → AI Models',
+          ),
+          action: SnackBarAction(
+            label: 'Open',
+            onPressed: _openAiSettings,
+          ),
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _aiBusy = true;
+      _aiStatus = 'Analyzing sounds...';
+    });
+
+    try {
+      final res = await AiMediaService.instance.detectSoundEvents(
+        videoPath: proj.videoTracks.first.sourcePath,
+      );
+      if (!mounted) return;
+
+      if (!res.success || res.data == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(res.error ?? 'Sound detection failed'),
+            backgroundColor: _kDanger,
+          ),
+        );
+        return;
+      }
+
+      await showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: _kSurfaceElevated,
+          title: const Text(
+            'Detected Sounds',
+            style: TextStyle(color: Colors.white),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final e in res.data!)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          e.name,
+                          style: const TextStyle(color: Colors.white70),
+                        ),
+                      ),
+                      Text(
+                        '${(e.probability * 100).round()}%',
+                        style: const TextStyle(
+                          color: _kAccent,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _aiBusy = false;
+          _aiStatus = null;
+        });
+      }
+    }
+  }
+
+  /// Resolves a usable local TTS model without depending on TtsController state.
+  ///
+  /// The controller is only initialised by the ePUB audiobook feature, so a
+  /// model imported/downloaded from the Models screen is otherwise invisible
+  /// to the reel editor. We read the model repository directly and fall back
+  /// to scanning local folders for real sherpa-onnx TTS files in case an
+  /// imported archive was misclassified as STT.
+  Future<({String path, String name})?> _resolveTtsModel() async {
+    await ref.read(modelServiceInitProvider.future);
+    final service = ref.read(modelDownloadServiceProvider);
+
+    Future<bool> dirExists(String path) async {
+      if (path.isEmpty) return false;
+      try {
+        return await Directory(path).exists();
+      } catch (_) {
+        return false;
+      }
+    }
+
+    String? path;
+    String? name;
+
+    // 1. Model explicitly activated for TTS in the Models screen.
+    try {
+      final active = await service.getActiveModelForType(SherpaModelType.tts);
+      if (active != null && await dirExists(active.localPath)) {
+        path = active.localPath;
+        name = active.name;
+      }
+    } catch (_) {
+      // Repository may be empty/corrupt; fall through to other candidates.
+    }
+
+    // 2. Model already loaded by another feature (e.g. ePUB audiobook).
+    final controllerPath = TtsController.instance.currentModelPath;
+    if (path == null &&
+        controllerPath != null &&
+        await dirExists(controllerPath)) {
+      path = controllerPath;
+      name = TtsController.instance.currentModelName;
+    }
+
+    if (path == null) {
+      List<DownloadedModel> models = const [];
+      try {
+        models = await service.getAllModels();
+      } catch (_) {
+        // Fall through with no repository entries.
+      }
+      final usable = models.where((m) => m.isDownloaded || m.isLocal).toList();
+
+      // 3. Any downloaded TTS-typed model.
+      for (final model in usable) {
+        if (model.modelType != SherpaModelType.tts) continue;
+        if (await dirExists(model.localPath)) {
+          path = model.localPath;
+          name = model.name;
+          break;
+        }
+      }
+
+      // 4. Any local folder that actually contains sherpa-onnx TTS files.
+      if (path == null) {
+        for (final model in usable) {
+          if (!await dirExists(model.localPath)) continue;
+          if (await _containsTtsFiles(model.localPath)) {
+            path = model.localPath;
+            name = model.name;
+            break;
+          }
+        }
+      }
+    }
+
+    if (path == null) return null;
+    final resolvedName = name?.trim() ?? '';
+    return (
+      path: path,
+      name: resolvedName.isEmpty ? 'Selected model' : resolvedName,
+    );
+  }
+
+  Future<bool> _containsTtsFiles(String path) async {
+    try {
+      var hasOnnx = false;
+      var hasTokens = false;
+      await for (final entity in Directory(path).list(recursive: true)) {
+        if (entity is! File) continue;
+        final fileName = entity.path.split(Platform.pathSeparator).last.toLowerCase();
+        if (fileName.endsWith('.onnx')) hasOnnx = true;
+        if (fileName.contains('token') || fileName.endsWith('.txt')) {
+          hasTokens = true;
+        }
+        if (hasOnnx && hasTokens) return true;
+      }
+    } catch (_) {
+      // Unreadable folder is not a usable model.
+    }
+    return false;
+  }
+
+  Future<void> _runVoiceoverTts() async {
+    if (_aiBusy) return;
+    final notifier = ref.read(reelTimelineProvider.notifier);
+    final proj = notifier.project;
+    if (proj == null || proj.videoTracks.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Import a video first to add voiceover')),
+      );
+      return;
+    }
+
+    final model = await _resolveTtsModel();
+    if (!mounted) return;
+    if (model == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'No local TTS voice model found. Import/download one in Models.',
+          ),
+          action: SnackBarAction(
+            label: 'Open',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => ModelsScreen()),
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+    final modelPath = model.path;
+
+    final result = await showModalBottomSheet<({String text, double speed})>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: _kSurfaceElevated,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (_) => _VoiceoverDialog(modelName: model.name),
+    );
+
+    if (result == null || !mounted) return;
+
+    setState(() {
+      _aiBusy = true;
+      _aiStatus = 'Generating voiceover...';
+    });
+
+    try {
+      final dir = await getExternalStorageDirectory() ??
+          await getApplicationDocumentsDirectory();
+      final outDir = Directory('${dir.path}/ai_voiceover');
+      if (!await outDir.exists()) await outDir.create(recursive: true);
+      final outPath =
+          '${outDir.path}/vo_${DateTime.now().millisecondsSinceEpoch}.wav';
+
+      final gen = await TtsService.instance.generateAudio(
+        text: result.text,
+        modelPath: modelPath,
+        speed: result.speed,
+        outputPath: outPath,
+      );
+      if (!mounted) return;
+
+      final genPath = gen?.filePath;
+      final genFileExists =
+          genPath == null ? false : await File(genPath).exists();
+      if (!mounted) return;
+      if (gen == null || genPath == null || !genFileExists) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Voiceover generation failed'),
+            backgroundColor: _kDanger,
+          ),
+        );
+        return;
+      }
+
+      final latest = notifier.project ?? proj;
+      final start = ref.read(reelTimelineProvider).currentPosition;
+      final track = ReelAudioTrack(
+        id: 'tts_${DateTime.now().microsecondsSinceEpoch}',
+        sourcePath: genPath,
+        startTime: start,
+        trimEnd: gen.duration > Duration.zero
+            ? gen.duration
+            : const Duration(seconds: 5),
+      );
+      notifier.updateProject(
+        latest.copyWith(audioTracks: [...latest.audioTracks, track]),
+      );
+      HapticFeedback.mediumImpact();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Voiceover added to timeline!'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Voiceover error: $e'),
+          backgroundColor: _kDanger,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _aiBusy = false;
+          _aiStatus = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _runAiPrompt() async {
+    if (_aiBusy) return;
+    final prompt = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: _kSurfaceElevated,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (_) => const _AiPromptSheet(),
+    );
+
+    if (prompt == null || prompt.isEmpty || !mounted) return;
+
+    setState(() {
+      _aiBusy = true;
+      _aiStatus = 'Planning edits...';
+    });
+
+    AiEditPlan plan;
+    try {
+      plan = await AiEditPlannerService.instance.planFromPrompt(prompt);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _aiBusy = false;
+          _aiStatus = null;
+        });
+      }
+    }
+
+    if (!mounted) return;
+    if (plan.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            plan.note ?? 'No editing steps understood from that prompt.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final apply = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _kSurfaceElevated,
+        title: const Text(
+          'Apply AI Edit Plan?',
+          style: TextStyle(color: Colors.white, fontSize: 16),
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Planner: ${plan.providerLabel}',
+                style: const TextStyle(color: _kAccent, fontSize: 11),
+              ),
+              if (plan.note != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  plan.note!,
+                  style: const TextStyle(color: Colors.amber, fontSize: 11),
+                ),
+              ],
+              const SizedBox(height: 8),
+              for (int i = 0; i < plan.actions.length; i++)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${i + 1}. ',
+                        style: const TextStyle(
+                          color: _kAccent,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          plan.actions[i].summary,
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('Apply ${plan.actions.length}'),
+          ),
+        ],
+      ),
+    );
+
+    if (apply != true || !mounted) return;
+    await _executeAiPlan(plan);
+  }
+
+  ReelTextPreset _findTextPreset(String? id) {
+    if (id != null) {
+      for (final p in ReelTextPreset.all) {
+        if (p.id == id) return p;
+      }
+    }
+    return ReelTextPreset.all.first;
+  }
+
+  Future<void> _executeAiPlan(AiEditPlan plan) async {
+    int applied = 0;
+    final notifier = ref.read(reelTimelineProvider.notifier);
+
+    for (int i = 0; i < plan.actions.length; i++) {
+      if (!mounted) break;
+      final action = plan.actions[i];
+      try {
+        switch (action.tool) {
+          case AiEditTool.setCanvas:
+            final pid = action.params['preset'] as String?;
+            if (pid != null) {
+              ref
+                  .read(canvasProvider.notifier)
+                  .setPreset(CanvasPreset.byId(pid));
+              applied++;
+            }
+          case AiEditTool.setFilter:
+            final fid = action.params['filterId'] as String?;
+            if (fid != null) {
+              setState(() => _selectedFilter = fid);
+              final proj = notifier.project;
+              if (proj != null) {
+                notifier.updateProject(
+                  proj.copyWith(
+                    filterSettings: ReelFilterSettings(
+                      filterId: fid == 'None' ? null : fid,
+                      intensity: 1.0,
+                    ),
+                  ),
+                );
+              }
+              applied++;
+            }
+          case AiEditTool.removeSilence:
+            await _runRemoveSilence();
+            applied++;
+          case AiEditTool.removeNoise:
+            await _runNoiseReduction();
+            applied++;
+          case AiEditTool.enhanceVoice:
+            final proj = notifier.project;
+            if (proj != null && proj.videoTracks.isNotEmpty) {
+              setState(() {
+                _aiBusy = true;
+                _aiStatus = 'Enhancing voice...';
+              });
+              try {
+                final dir = await getExternalStorageDirectory() ??
+                    await getApplicationDocumentsDirectory();
+                final outDir = Directory('${dir.path}/ai_audio');
+                if (!await outDir.exists()) await outDir.create(recursive: true);
+                final outPath =
+                    '${outDir.path}/enh_${DateTime.now().millisecondsSinceEpoch}.m4a';
+                final res = await AiMediaService.instance.enhanceVoiceAudio(
+                  inputPath: proj.videoTracks.first.sourcePath,
+                  outputM4aPath: outPath,
+                );
+                if (res.success && res.data != null && mounted) {
+                  final latest = notifier.project ?? proj;
+                  final track = ReelAudioTrack(
+                    id: 'enh_${DateTime.now().microsecondsSinceEpoch}',
+                    sourcePath: res.data!,
+                    startTime: Duration.zero,
+                    trimEnd: latest.computedDuration > Duration.zero
+                        ? latest.computedDuration
+                        : const Duration(seconds: 30),
+                  );
+                  final muted = [
+                    for (int k = 0; k < latest.videoTracks.length; k++)
+                      k == 0
+                          ? latest.videoTracks[k].copyWith(mute: true)
+                          : latest.videoTracks[k],
+                  ];
+                  notifier.updateProject(
+                    latest.copyWith(
+                      videoTracks: muted,
+                      audioTracks: [...latest.audioTracks, track],
+                    ),
+                  );
+                  applied++;
+                }
+              } finally {
+                if (mounted) {
+                  setState(() {
+                    _aiBusy = false;
+                    _aiStatus = null;
+                  });
+                }
+              }
+            }
+          case AiEditTool.generateCaptions:
+            await _runAutoCaptions();
+            applied++;
+          case AiEditTool.generateVoiceover:
+            final text = (action.params['text'] as String?)?.trim() ?? '';
+            final speed =
+                ((action.params['speed'] as num?)?.toDouble() ?? 1.0)
+                    .clamp(0.7, 1.5);
+            final model = await _resolveTtsModel();
+            final proj = notifier.project;
+            if (text.isNotEmpty && model != null && proj != null) {
+              setState(() {
+                _aiBusy = true;
+                _aiStatus = 'Generating voiceover...';
+              });
+              try {
+                final dir = await getExternalStorageDirectory() ??
+                    await getApplicationDocumentsDirectory();
+                final outDir = Directory('${dir.path}/ai_voiceover');
+                if (!await outDir.exists()) await outDir.create(recursive: true);
+                final outPath =
+                    '${outDir.path}/vo_${DateTime.now().millisecondsSinceEpoch}.wav';
+                final gen = await TtsService.instance.generateAudio(
+                  text: text,
+                  modelPath: model.path,
+                  speed: speed,
+                  outputPath: outPath,
+                );
+                final genPath = gen?.filePath;
+                if (gen != null &&
+                    genPath != null &&
+                    await File(genPath).exists()) {
+                  final latest = notifier.project ?? proj;
+                  notifier.updateProject(
+                    latest.copyWith(
+                      audioTracks: [
+                        ...latest.audioTracks,
+                        ReelAudioTrack(
+                          id: 'tts_${DateTime.now().microsecondsSinceEpoch}',
+                          sourcePath: genPath,
+                          startTime:
+                              ref.read(reelTimelineProvider).currentPosition,
+                          trimEnd: gen.duration > Duration.zero
+                              ? gen.duration
+                              : const Duration(seconds: 5),
+                        ),
+                      ],
+                    ),
+                  );
+                  applied++;
+                }
+              } finally {
+                if (mounted) {
+                  setState(() {
+                    _aiBusy = false;
+                    _aiStatus = null;
+                  });
+                }
+              }
+            }
+          case AiEditTool.addText:
+            final proj = notifier.project;
+            final text = (action.params['text'] as String?)?.trim() ?? '';
+            if (proj != null && text.isNotEmpty) {
+              final preset = _findTextPreset(action.params['preset'] as String?);
+              final startMs =
+                  (((action.params['startSec'] as num?)?.toDouble() ?? 0) *
+                          1000)
+                      .round();
+              final endMs =
+                  (((action.params['endSec'] as num?)?.toDouble() ?? 5) * 1000)
+                      .round();
+              final maxZ = [
+                0,
+                for (final o in proj.overlayTracks) o.zIndex,
+                for (final s in proj.stickerLayers) s.zIndex,
+                for (final t in proj.textLayers) t.zIndex,
+              ].reduce(math.max);
+              notifier.updateProject(
+                proj.copyWith(
+                  textLayers: [
+                    ...proj.textLayers,
+                    ReelTextLayer(
+                      id: 'aitxt_${DateTime.now().microsecondsSinceEpoch}',
+                      text: text,
+                      startTime: Duration(milliseconds: startMs),
+                      endTime: Duration(
+                        milliseconds: endMs > startMs ? endMs : startMs + 5000,
+                      ),
+                      x: ((action.params['x'] as num?)?.toDouble() ?? 0.5)
+                          .clamp(0.1, 0.9),
+                      y: ((action.params['y'] as num?)?.toDouble() ?? 0.5)
+                          .clamp(0.1, 0.9),
+                      fontSize: preset.fontSize,
+                      fontFamily: preset.fontFamily,
+                      color: preset.color,
+                      bgColor: preset.bgColor,
+                      bold: preset.bold,
+                      italic: preset.italic,
+                      letterSpacing: preset.letterSpacing,
+                      zIndex: maxZ + 1,
+                    ),
+                  ],
+                ),
+              );
+              applied++;
+            }
+          case AiEditTool.setSpeed:
+            final proj = notifier.project;
+            final speed = (action.params['speed'] as num?)?.toDouble();
+            if (proj != null && proj.videoTracks.isNotEmpty && speed != null) {
+              final targetId = ref.read(selectionProvider).id ??
+                  proj.videoTracks.first.id;
+              notifier.updateSpeed(targetId, speed);
+              applied++;
+            }
+          case AiEditTool.trimClip:
+            final proj = notifier.project;
+            final start = (action.params['startSec'] as num?)?.toDouble();
+            final end = (action.params['endSec'] as num?)?.toDouble();
+            if (proj != null &&
+                proj.videoTracks.isNotEmpty &&
+                start != null &&
+                end != null) {
+              final clip = proj.videoTracks.first;
+              notifier.updateTrim(
+                clip.id,
+                Duration(milliseconds: (start * 1000).round()),
+                Duration(milliseconds: (end * 1000).round()),
+              );
+              applied++;
+            }
+          case AiEditTool.splitAt:
+            final at = (action.params['atSec'] as num?)?.toDouble();
+            if (at != null && at > 0) {
+              notifier.setPosition(
+                Duration(milliseconds: (at * 1000).round()),
+              );
+              notifier.splitAtPlayhead();
+              applied++;
+            }
+          case AiEditTool.muteOriginal:
+            final proj = notifier.project;
+            final mute = (action.params['mute'] as bool?) ?? true;
+            if (proj != null && proj.videoTracks.isNotEmpty) {
+              notifier.updateMute(proj.videoTracks.first.id, mute);
+              applied++;
+            }
+          case AiEditTool.detectSounds:
+            await _runDetectSounds();
+            applied++;
+          case AiEditTool.exportVideo:
+            // Notify user rather than auto-launching heavy encode unexpectedly.
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Plan ready! Tap Export in the top bar when ready.'),
+                ),
+              );
+            }
+        }
+      } catch (e) {
+        debugPrint('AI plan step failed (${action.tool}): $e');
+      }
+    }
+
+    if (mounted) {
+      HapticFeedback.mediumImpact();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Applied $applied/${plan.actions.length} AI steps'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  Widget _aiP() => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _PanelHeader(title: 'AI Tools', onClose: () => _tap(_tool)),
+          const SizedBox(height: 10),
+          if (_aiBusy)
+            Row(
+              children: [
+                const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: _kAccent,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    _aiStatus ?? 'Processing...',
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                ),
+              ],
+            )
+          else
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _ActionPill(
+                    icon: Icons.auto_awesome_rounded,
+                    label: 'AI Prompt',
+                    onTap: _runAiPrompt,
+                  ),
+                  const SizedBox(width: 8),
+                  _ActionPill(
+                    icon: Icons.record_voice_over_rounded,
+                    label: 'Voiceover',
+                    onTap: _runVoiceoverTts,
+                  ),
+                  const SizedBox(width: 8),
+                  _ActionPill(
+                    icon: Icons.content_cut_rounded,
+                    label: 'Remove Silence',
+                    onTap: _runRemoveSilence,
+                  ),
+                  const SizedBox(width: 8),
+                  _ActionPill(
+                    icon: Icons.closed_caption_rounded,
+                    label: 'Auto-Captions',
+                    onTap: _runAutoCaptions,
+                  ),
+                  const SizedBox(width: 8),
+                  _ActionPill(
+                    icon: Icons.graphic_eq_rounded,
+                    label: 'Noise Reduction',
+                    onTap: _runNoiseReduction,
+                  ),
+                  const SizedBox(width: 8),
+                  _ActionPill(
+                    icon: Icons.hearing_rounded,
+                    label: 'Detect Sounds',
+                    onTap: _runDetectSounds,
+                  ),
+                  const SizedBox(width: 8),
+                  _ActionPill(
+                    icon: Icons.auto_fix_high_rounded,
+                    label: 'BG Removal',
+                    onTap: () => _handleVisionFeature(
+                      AiModelCategory.bgRemoval,
+                      'Background Removal',
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _ActionPill(
+                    icon: Icons.hd_rounded,
+                    label: 'Upscale 2×',
+                    onTap: () => _handleVisionFeature(
+                      AiModelCategory.upscaling,
+                      'Upscaling',
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _ActionPill(
+                    icon: Icons.download_rounded,
+                    label: 'Models',
+                    onTap: _openAiSettings,
+                  ),
+                ],
+              ),
+            ),
+        ],
+      );
 }
 
 // ═══════ TOP BAR ═══════
 class _TopBar extends ConsumerWidget {
   final EditorMode mode;
-  final VoidCallback onBack, onUndo, onRedo, onImport;
+  final VoidCallback onBack, onUndo, onRedo, onProjects, onImport;
   const _TopBar({
     required this.mode,
     required this.onBack,
     required this.onUndo,
     required this.onRedo,
+    required this.onProjects,
     required this.onImport,
   });
 
@@ -977,6 +2595,10 @@ class _TopBar extends ConsumerWidget {
       CanvasPreset.portrait45 => '4:5',
       _ => '9:16',
     };
+    // On narrow phones the full top bar (ratio chip + five icon buttons +
+    // labelled export button) is wider than the viewport, so drop the chip
+    // and the export label there instead of overflowing md:94-140.
+    final compact = MediaQuery.sizeOf(context).width < 380;
 
     return Container(
       height: 52,
@@ -993,23 +2615,24 @@ class _TopBar extends ConsumerWidget {
             onTap: onBack,
           ),
           const SizedBox(width: 4),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: _kSurfaceElevated,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: _kBorder),
-            ),
-            child: Text(
-              ratioLabel,
-              style: const TextStyle(
-                color: Colors.white70,
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.4,
+          if (!compact)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: _kSurfaceElevated,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: _kBorder),
+              ),
+              child: Text(
+                ratioLabel,
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.4,
+                ),
               ),
             ),
-          ),
           const Spacer(),
           _IconBtn(
             icon: Icons.undo_rounded,
@@ -1024,46 +2647,94 @@ class _TopBar extends ConsumerWidget {
           ),
           const SizedBox(width: 6),
           _IconBtn(
+            icon: Icons.folder_outlined,
+            tooltip: 'Projects',
+            onTap: onProjects,
+          ),
+          const SizedBox(width: 2),
+          _IconBtn(
             icon: Icons.add_rounded,
             tooltip: 'Import video',
             onTap: onImport,
           ),
           const SizedBox(width: 6),
           GestureDetector(
-            onTap: exportState.isExporting
-                ? null
-                : () async {
-                    final project =
-                        ref.read(reelTimelineProvider.notifier).project;
-                    if (project == null || project.videoTracks.isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Import a video first to export'),
-                          duration: Duration(seconds: 2),
-                        ),
-                      );
-                      return;
-                    }
-                    HapticFeedback.mediumImpact();
+            onTap: () async {
+              // While an export is active the same button becomes Stop: there
+              // is no other place in the UI to cancel a long encode.
+              if (exportState.isActive) {
+                HapticFeedback.mediumImpact();
+                ref.read(reelExportProvider.notifier).cancel();
+                return;
+              }
+              final project =
+                  ref.read(reelTimelineProvider.notifier).project;
+              if (project == null || project.videoTracks.isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Import a video first to export'),
+                    duration: Duration(seconds: 2),
+                  ),
+                );
+                return;
+              }
+              HapticFeedback.mediumImpact();
                     try {
-                      final dir = await getExternalStorageDirectory();
-                      if (dir == null) throw Exception('Storage unavailable');
+                      // Two-pass export writes one temp MP4 per clip/join/overlay
+                      // batch, so a fixed 50 MB check is not enough.
+                      try {
+                        final freeMb = await DiskSpacePlus().getFreeDiskSpace;
+                        final passes = project.videoTracks.length +
+                            project.overlayTracks.length +
+                            project.stickerLayers.length +
+                            project.textLayers.length +
+                            2;
+                        final neededMb = 100 +
+                            (project.computedDuration.inSeconds * passes * 1.5)
+                                .round();
+                        if (freeMb != null && freeMb < neededMb) {
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Low storage (${freeMb.round()} MB free). Need about $neededMb MB for this export.',
+                              ),
+                              backgroundColor: _kDanger,
+                            ),
+                          );
+                          return;
+                        }
+                      } catch (_) {}
+
+                      final dir = await getExternalStorageDirectory() ??
+                          await getApplicationDocumentsDirectory();
                       final exports = Directory('${dir.path}/exports');
                       if (!await exports.exists()) {
                         await exports.create(recursive: true);
                       }
                       final outPath =
                           '${exports.path}/reel_${DateTime.now().millisecondsSinceEpoch}.mp4';
+                      final canvasConfig = ref.read(canvasProvider).config;
                       final result = await ref
                           .read(reelExportProvider.notifier)
-                          .startExport(project, outPath);
+                          .startExport(
+                            project,
+                            outPath,
+                            canvasConfig: canvasConfig,
+                            previewWidth: PreviewCanvas.lastCanvasWidth,
+                          );
                       if (!context.mounted) return;
+                      final errMsg = ref.read(reelExportProvider).error;
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text(result != null
                               ? 'Saved to $result'
-                              : 'Export failed or was cancelled'),
-                          duration: const Duration(seconds: 3),
+                              : (errMsg == 'Cancelled'
+                                  ? 'Export cancelled'
+                                  : (errMsg != null && errMsg.isNotEmpty
+                                      ? 'Export failed: ${errMsg.length > 180 ? errMsg.substring(errMsg.length - 180) : errMsg}'
+                                      : 'Export failed or was cancelled'))),
+                          duration: const Duration(seconds: 4),
                         ),
                       );
                     } catch (e) {
@@ -1074,7 +2745,7 @@ class _TopBar extends ConsumerWidget {
                     }
                   },
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+              padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 14, vertical: 7),
               decoration: BoxDecoration(
                 gradient: const LinearGradient(colors: [_kAccent, _kAccent2]),
                 borderRadius: BorderRadius.circular(20),
@@ -1089,20 +2760,25 @@ class _TopBar extends ConsumerWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    exportState.isExporting
-                        ? '${(exportState.progress * 100).round()}%'
-                        : 'Export',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.3,
+                  if (!compact || exportState.isActive)
+                    Text(
+                      exportState.isActive
+                          ? '${(exportState.progress * 100).round()}%'
+                          : 'Export',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.3,
+                      ),
                     ),
-                  ),
-                  SizedBox(width: 4),
-                  Icon(Icons.arrow_upward_rounded,
-                      size: 14, color: Colors.white),
+                  if (!compact || exportState.isActive) SizedBox(width: 4),
+                  Icon(
+                      exportState.isActive
+                          ? Icons.stop_rounded
+                          : Icons.arrow_upward_rounded,
+                      size: 14,
+                      color: Colors.white),
                 ],
               ),
             ),
@@ -1166,22 +2842,28 @@ class _PlaybackBar extends ConsumerWidget {
       padding: const EdgeInsets.symmetric(horizontal: 14),
       child: Row(
         children: [
-          RichText(
-            text: TextSpan(
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-              children: [
-                TextSpan(
-                  text: _fmt(pb.position),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w600,
-                  ),
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: RichText(
+                text: TextSpan(
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                  children: [
+                    TextSpan(
+                      text: _fmt(pb.position),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    TextSpan(
+                      text: ' / ${_fmt(dur)}',
+                      style: const TextStyle(color: Colors.white38),
+                    ),
+                  ],
                 ),
-                TextSpan(
-                  text: ' / ${_fmt(dur)}',
-                  style: const TextStyle(color: Colors.white38),
-                ),
-              ],
+              ),
             ),
           ),
           const Spacer(),
@@ -1237,8 +2919,60 @@ class _PlaybackBar extends ConsumerWidget {
               engine.setMute(isMuted);
             },
           ),
-          const Spacer(),
-          const SizedBox(width: 48),
+        ],
+      ),
+    );
+  }
+}
+
+// ═══════ EXPORT PROGRESS PILL ═══════
+class _ExportProgressPill extends ConsumerWidget {
+  const _ExportProgressPill();
+
+  String _fmt(Duration d) {
+    final m = d.inMinutes;
+    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final e = ref.watch(reelExportProvider);
+    if (!e.isActive) return const SizedBox.shrink();
+    final details = <String>[
+      if (e.total > Duration.zero) '${_fmt(e.processed)} / ${_fmt(e.total)}',
+      if (e.eta != null) 'ETA ${_fmt(e.eta!)}',
+      if (e.speed > 0) '${e.speed.toStringAsFixed(1)}x',
+    ];
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: _kSurface.withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _kBorder),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(
+              value: e.progress.clamp(0.0, 1.0).toDouble(),
+              strokeWidth: 2,
+              color: _kAccent,
+              backgroundColor: Colors.white12,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '${e.message ?? 'Exporting'}'
+              '${details.isEmpty ? '' : ' · ${details.join(' · ')}'}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white70, fontSize: 10.5),
+            ),
+          ),
         ],
       ),
     );
@@ -1464,11 +3198,13 @@ class _BottomToolDock extends StatelessWidget {
   static const _items = [
     (_Tool.trim, Icons.content_cut_rounded, 'Edit'),
     (_Tool.text, Icons.title_rounded, 'Text'),
-    (_Tool.sticker, Icons.sticky_note_2_outlined, 'Sticker'),
-    (_Tool.audio, Icons.music_note_rounded, 'Audio'),
-    (_Tool.filter, Icons.auto_awesome_rounded, 'Filter'),
+    (_Tool.assets, Icons.perm_media_outlined, 'Assets'),
+    (_Tool.filter, Icons.palette_outlined, 'Filter'),
     (_Tool.speed, Icons.speed_rounded, 'Speed'),
     (_Tool.canvas, Icons.crop_rounded, 'Canvas'),
+    (_Tool.layers, Icons.layers_rounded, 'Layers'),
+    (_Tool.transition, Icons.animation_rounded, 'Trans.'),
+    (_Tool.ai, Icons.auto_awesome_rounded, 'AI'),
     (_Tool.tracks, Icons.timeline_rounded, 'Tracks'),
     (_Tool.properties, Icons.tune_rounded, 'Props'),
   ];
@@ -1476,7 +3212,7 @@ class _BottomToolDock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 62,
+      height: 48,
       decoration: const BoxDecoration(
         color: _kSurface,
         border: Border(top: BorderSide(color: _kBorder)),
@@ -1489,43 +3225,47 @@ class _BottomToolDock extends StatelessWidget {
             final (tool, icon, label) = item;
             final selected = active == tool;
             return SizedBox(
-              width: 64,
+              width: 52,
               child: InkWell(
-              onTap: () => onTap(tool),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? _kAccent.withValues(alpha: 0.22)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(12),
+                onTap: () => onTap(tool),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? _kAccent.withValues(alpha: 0.22)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        icon,
+                        size: 17,
+                        color: selected ? _kAccent : Colors.white70,
+                      ),
                     ),
-                    child: Icon(
-                      icon,
-                      size: 20,
-                      color: selected ? _kAccent : Colors.white70,
+                    const SizedBox(height: 1),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 9,
+                        fontWeight:
+                            selected ? FontWeight.w600 : FontWeight.w400,
+                        color: selected ? _kAccent : Colors.white54,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight:
-                          selected ? FontWeight.w600 : FontWeight.w400,
-                      color: selected ? _kAccent : Colors.white54,
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          );
-        }).toList(),
+            );
+          }).toList(),
         ),
       ),
     );
@@ -1550,16 +3290,19 @@ class _PanelHeader extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          Text(
-            title,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.2,
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.2,
+              ),
             ),
           ),
-          const Spacer(),
           GestureDetector(
             onTap: onClose,
             child: const Icon(
@@ -1730,14 +3473,14 @@ class _EmptyStudio extends StatelessWidget {
         ),
       ),
       child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 78,
-                height: 78,
+                width: 64,
+                height: 64,
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     colors: [
@@ -1750,32 +3493,32 @@ class _EmptyStudio extends StatelessWidget {
                 ),
                 child: const Icon(
                   Icons.movie_creation_outlined,
-                  size: 34,
+                  size: 28,
                   color: Colors.white,
                 ),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 12),
               const Text(
                 'Create Your Reel',
                 style: TextStyle(
                   color: Colors.white,
-                  fontSize: 18,
+                  fontSize: 17,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.2,
                 ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 4),
               const Text(
                 'Import a video to trim, add text, filters & speed effects',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white38, fontSize: 12),
+                style: TextStyle(color: Colors.white38, fontSize: 11.5),
               ),
-              const SizedBox(height: 22),
+              const SizedBox(height: 16),
               GestureDetector(
                 onTap: onImport,
                 child: Container(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 26, vertical: 12),
+                      const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
                   decoration: BoxDecoration(
                     gradient:
                         const LinearGradient(colors: [_kAccent, _kAccent2]),
@@ -1807,6 +3550,220 @@ class _EmptyStudio extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _VoiceoverDialog extends StatefulWidget {
+  final String modelName;
+  const _VoiceoverDialog({required this.modelName});
+
+  @override
+  State<_VoiceoverDialog> createState() => _VoiceoverDialogState();
+}
+
+class _VoiceoverDialogState extends State<_VoiceoverDialog> {
+  final TextEditingController _ctrl = TextEditingController();
+  double _speed = 1.0;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 10, 16, 14 + bottomInset),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 32,
+                height: 3.5,
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'AI Voiceover (TTS)',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              'Voice: ${widget.modelName}',
+              style: const TextStyle(color: _kAccent, fontSize: 11.5),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _ctrl,
+              maxLines: 3,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+              decoration: const InputDecoration(
+                hintText: 'Type your voiceover script...',
+                hintStyle: TextStyle(color: Colors.white38),
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Text(
+                  'Speed ${_speed.toStringAsFixed(1)}×',
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+                Expanded(
+                  child: Slider(
+                    value: _speed,
+                    min: 0.7,
+                    max: 1.5,
+                    divisions: 8,
+                    onChanged: (v) => setState(() => _speed = v),
+                  ),
+                ),
+              ],
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Cancel'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: () {
+                    final text = _ctrl.text.trim();
+                    if (text.isEmpty) return;
+                    Navigator.pop(context, (text: text, speed: _speed));
+                  },
+                  child: const Text('Generate'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AiPromptSheet extends StatefulWidget {
+  const _AiPromptSheet();
+
+  @override
+  State<_AiPromptSheet> createState() => _AiPromptSheetState();
+}
+
+class _AiPromptSheetState extends State<_AiPromptSheet> {
+  final TextEditingController _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 10, 16, 14 + bottomInset),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 32,
+                height: 3.5,
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'AI Edit Prompt',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 2),
+            const Text(
+              'Describe your edit in English, Hindi, or Hinglish.',
+              style: TextStyle(color: Colors.white54, fontSize: 11.5),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _ctrl,
+              maxLines: 3,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+              decoration: const InputDecoration(
+                hintText:
+                    'e.g. Silence hata do, warm filter, captions highlight style, 9:16',
+                hintStyle: TextStyle(color: Colors.white30, fontSize: 12),
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final ex in const [
+                  'Remove silence, warm filter, 9:16',
+                  'Noise clean, enhance voice, captions',
+                  'Speed 1.5x, add text "Subscribe!" at top',
+                ])
+                  ActionChip(
+                    label: Text(ex, style: const TextStyle(fontSize: 9.5)),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _ctrl.text = ex,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Cancel'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: () {
+                    final t = _ctrl.text.trim();
+                    if (t.isEmpty) return;
+                    Navigator.pop(context, t);
+                  },
+                  icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+                  label: const Text('Plan'),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );

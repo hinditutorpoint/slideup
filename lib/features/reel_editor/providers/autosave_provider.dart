@@ -33,7 +33,11 @@ class AutosaveController with WidgetsBindingObserver {
   void _savePending() {
     final proj = _pending;
     if (proj == null) return;
-    repo.autosave(proj).catchError((Object _) {});
+    _pending = null;
+    repo.autosave(proj).catchError((Object _) {
+      // Keep the snapshot so a later flush can retry it.
+      _pending ??= proj;
+    });
   }
 
   // creative: flush on lifecycle pause — crash recovery md:540
@@ -49,9 +53,19 @@ class AutosaveController with WidgetsBindingObserver {
     _debounce?.cancel();
     final proj = _pending;
     if (proj == null) return;
+    _pending = null;
     try {
       await repo.autosave(proj);
-    } catch (_) {}
+    } catch (_) {
+      _pending ??= proj;
+    }
+  }
+
+  /// Drop a pending autosave (e.g. right after an explicit manual save wrote
+  /// the same project), so the debounce cannot resurrect a stale snapshot.
+  void cancelPending() {
+    _debounce?.cancel();
+    _pending = null;
   }
 
   void dispose() { _debounce?.cancel(); WidgetsBinding.instance.removeObserver(this); }

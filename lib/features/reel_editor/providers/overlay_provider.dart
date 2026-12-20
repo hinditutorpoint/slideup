@@ -11,18 +11,41 @@ class OverlayNotifier extends StateNotifier<ReelProject?> {
     state = state!.copyWith(textLayers: [...state!.textLayers, t]);
     onChanged?.call(state!);
   }
-  void updateText(String id, {String? text, double? fontSize, int? color, int? bgColor, String? fontFamily, double? x, double? y, double? scale, double? rotation, double? opacity}) {
+  void updateText(
+    String id, {
+    String? text,
+    double? fontSize,
+    int? color,
+    int? bgColor,
+    String? fontFamily,
+    double? x,
+    double? y,
+    double? scale,
+    double? rotation,
+    double? opacity,
+    bool? bold,
+    bool? italic,
+    double? letterSpacing,
+  }) {
     if (state == null) return;
     final list = [...state!.textLayers];
     final idx = list.indexWhere((e) => e.id == id);
     if (idx == -1) return;
     final old = list[idx];
-    list[idx] = ReelTextLayer(
-      id: old.id, text: text ?? old.text, startTime: old.startTime, endTime: old.endTime,
-      x: NumericGuard.sanitizeOpacity(x ?? old.x), y: NumericGuard.sanitizeOpacity(y ?? old.y),
-      scale: NumericGuard.sanitizeScale(scale ?? old.scale), rotation: rotation ?? old.rotation,
-      fontSize: fontSize ?? old.fontSize, fontFamily: fontFamily ?? old.fontFamily,
-      color: color ?? old.color, bgColor: bgColor ?? old.bgColor, opacity: NumericGuard.sanitizeOpacity(opacity ?? old.opacity), zIndex: old.zIndex,
+    list[idx] = old.copyWith(
+      text: text ?? old.text,
+      x: NumericGuard.sanitizeOpacity(x ?? old.x),
+      y: NumericGuard.sanitizeOpacity(y ?? old.y),
+      scale: NumericGuard.sanitizeScale(scale ?? old.scale),
+      rotation: rotation ?? old.rotation,
+      fontSize: fontSize ?? old.fontSize,
+      fontFamily: fontFamily ?? old.fontFamily,
+      color: color ?? old.color,
+      bgColor: bgColor ?? old.bgColor,
+      opacity: NumericGuard.sanitizeOpacity(opacity ?? old.opacity),
+      bold: bold ?? old.bold,
+      italic: italic ?? old.italic,
+      letterSpacing: letterSpacing ?? old.letterSpacing,
     );
     state = state!.copyWith(textLayers: list);
     onChanged?.call(state!);

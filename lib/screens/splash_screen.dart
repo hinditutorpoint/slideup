@@ -230,7 +230,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                             ),
                             const SizedBox(height: 8),
                             const Text(
-                              'Professional Media Experience',
+                              'Your All-in-One Media & AI Studio',
                               style: TextStyle(
                                 fontSize: 14,
                                 color: Colors.white70,

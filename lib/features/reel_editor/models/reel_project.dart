@@ -12,7 +12,6 @@ class ReelProject {
   final String name;
   final int version;
   final CanvasConfig canvas;
-  final Duration duration; // computed, not stored
   final List<ReelVideoTrack> videoTracks;
   final List<ReelAudioTrack> audioTracks;
   final List<ReelOverlayTrack> overlayTracks;
@@ -32,7 +31,6 @@ class ReelProject {
     required this.name,
     this.version = currentVersion,
     this.canvas = const CanvasConfig(),
-    this.duration = Duration.zero,
     this.videoTracks = const [],
     this.audioTracks = const [],
     this.overlayTracks = const [],
@@ -83,7 +81,6 @@ class ReelProject {
         name: name ?? this.name,
         version: version ?? this.version,
         canvas: canvas ?? this.canvas,
-        duration: duration,
         videoTracks: videoTracks ?? this.videoTracks,
         audioTracks: audioTracks ?? this.audioTracks,
         overlayTracks: overlayTracks ?? this.overlayTracks,
@@ -158,7 +155,17 @@ class ReelProject {
 
   static List<T> _parseList<T>(dynamic v, T Function(Map<String, dynamic>?) f) {
     if (v is! List) return [];
-    return v.map((e) => f(e as Map<String, dynamic>?)).toList();
+    // Best-effort recovery: one malformed entry must never discard the whole
+    // project (spec md: never trust imported project files, keep what is usable).
+    final out = <T>[];
+    for (final e in v) {
+      try {
+        out.add(f(e is Map<String, dynamic> ? e : null));
+      } catch (err) {
+        debugPrint('ReelProject: skipping malformed entry: $err');
+      }
+    }
+    return out;
   }
 
   static DateTime _parseDate(dynamic v) {
@@ -449,11 +456,41 @@ class ReelFilterSettings {
 @immutable
 class ReelTransition {
   final String id;
-  final String type; // fade, slide, wipe, xfade name
+  final String type; // fade, slide_left, zoom_in, pop, spin, xfade name
   final Duration duration;
-  const ReelTransition({required this.id, required this.type, required this.duration});
-  Map<String, dynamic> toJson() => {'id': id, 'type': type, 'duration': duration.inMilliseconds};
-  factory ReelTransition.fromJson(Map<String, dynamic>? j) => ReelTransition(id: j!.safeGet<String>('id', '')!, type: j.safeGet<String>('type', 'fade')!, duration: j.safeDuration('duration'));
+  /// Optional target object ID (text / sticker / image / clip). When null,
+  /// applies as a global clip-to-clip transition.
+  final String? targetId;
+  const ReelTransition({
+    required this.id,
+    required this.type,
+    required this.duration,
+    this.targetId,
+  });
+  ReelTransition copyWith({
+    String? id,
+    String? type,
+    Duration? duration,
+    String? targetId,
+  }) =>
+      ReelTransition(
+        id: id ?? this.id,
+        type: type ?? this.type,
+        duration: duration ?? this.duration,
+        targetId: targetId ?? this.targetId,
+      );
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'type': type,
+        'duration': duration.inMilliseconds,
+        if (targetId != null) 'targetId': targetId,
+      };
+  factory ReelTransition.fromJson(Map<String, dynamic>? j) => ReelTransition(
+        id: j!.safeGet<String>('id', '')!,
+        type: j.safeGet<String>('type', 'fade')!,
+        duration: j.safeDuration('duration'),
+        targetId: j.safeGet<String>('targetId'),
+      );
 }
 
 @immutable

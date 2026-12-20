@@ -96,4 +96,37 @@ class ReelProjectRepository {
   }
 
   Future<void> clearAutosave(String id) async => _b.delete('$_autosaveKeyPrefix$id');
+
+  // ── Export marker ─────────────────────────────────────────────────────────
+  // A killed process cannot resume FFmpeg, but remembering that an export was
+  // in flight lets the editor tell the user it was interrupted instead of
+  // silently losing it.
+
+  static const _exportMarkerKey = 'reel_export_marker';
+
+  Future<void> saveExportMarker(Map<String, dynamic> marker) async {
+    try {
+      await _b.put(_exportMarkerKey, jsonEncode(marker));
+    } catch (e) {
+      debugPrint('export marker save failed: $e');
+    }
+  }
+
+  Map<String, dynamic>? readExportMarker() {
+    try {
+      final raw = _b.get(_exportMarkerKey);
+      if (raw == null) return null;
+      return jsonDecode(raw) as Map<String, dynamic>;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> clearExportMarker() async {
+    try {
+      await _b.delete(_exportMarkerKey);
+    } catch (e) {
+      debugPrint('export marker clear failed: $e');
+    }
+  }
 }

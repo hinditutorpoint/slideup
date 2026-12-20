@@ -10,12 +10,17 @@ class ReelTimelineState {
   final String? selectedId;
   final Set<String> lockedIds;
   final Set<String> hiddenIds;
+  final Object? copiedObject;
+
+  bool get hasClipboard => copiedObject != null;
+
   const ReelTimelineState({
     this.currentPosition = Duration.zero,
     this.zoomLevel = 1.0,
     this.selectedId,
     this.lockedIds = const {},
     this.hiddenIds = const {},
+    this.copiedObject,
   });
   ReelTimelineState copyWith({
     Duration? currentPosition,
@@ -24,12 +29,15 @@ class ReelTimelineState {
     bool clearSel = false,
     Set<String>? lockedIds,
     Set<String>? hiddenIds,
+    Object? copiedObject,
+    bool clearClipboard = false,
   }) => ReelTimelineState(
     currentPosition: currentPosition ?? this.currentPosition,
     zoomLevel: zoomLevel ?? this.zoomLevel,
     selectedId: clearSel ? null : selectedId ?? this.selectedId,
     lockedIds: lockedIds ?? this.lockedIds,
     hiddenIds: hiddenIds ?? this.hiddenIds,
+    copiedObject: clearClipboard ? null : copiedObject ?? this.copiedObject,
   );
 }
 
@@ -89,6 +97,7 @@ class ReelTimelineNotifier extends StateNotifier<ReelTimelineState> {
       selectedId: sel,
       lockedIds: state.lockedIds,
       hiddenIds: state.hiddenIds,
+      copiedObject: state.copiedObject,
     );
     onProjectChanged?.call(p);
   }
@@ -162,6 +171,169 @@ class ReelTimelineNotifier extends StateNotifier<ReelTimelineState> {
     _project = _project!.copyWith(videoTracks: list);
     state = state.copyWith(selectedId: dup.id);
     onProjectChanged?.call(_project!);
+  }
+
+  /// Delete any selected timeline object (video, audio, overlay, text,
+  /// sticker, or shape) and clean up its transitions.
+  bool deleteSelected(String id) {
+    final p = _project;
+    if (p == null) return false;
+
+    final nextVideos = p.videoTracks.where((e) => e.id != id).toList();
+    if (nextVideos.length != p.videoTracks.length) {
+      deleteClip(id);
+      return true;
+    }
+
+    final nextAudio = p.audioTracks.where((e) => e.id != id).toList();
+    final nextOverlays = p.overlayTracks.where((e) => e.id != id).toList();
+    final nextTexts = p.textLayers.where((e) => e.id != id).toList();
+    final nextStickers = p.stickerLayers.where((e) => e.id != id).toList();
+    final nextShapes = p.shapeLayers.where((e) => e.id != id).toList();
+
+    final changed = nextAudio.length != p.audioTracks.length ||
+        nextOverlays.length != p.overlayTracks.length ||
+        nextTexts.length != p.textLayers.length ||
+        nextStickers.length != p.stickerLayers.length ||
+        nextShapes.length != p.shapeLayers.length;
+    if (!changed) return false;
+
+    final nextTransitions =
+        p.transitions.where((tr) => tr.targetId != id).toList();
+
+    _pushHistory();
+    _project = p.copyWith(
+      audioTracks: nextAudio,
+      overlayTracks: nextOverlays,
+      textLayers: nextTexts,
+      stickerLayers: nextStickers,
+      shapeLayers: nextShapes,
+      transitions: nextTransitions,
+    );
+    state = state.copyWith(clearSel: state.selectedId == id);
+    onProjectChanged?.call(_project!);
+    return true;
+  }
+
+  /// Copy any timeline object (video, audio, overlay, text, sticker, or shape)
+  /// to the in-editor clipboard so the Paste icon appears.
+  bool copySelected(String id) {
+    final p = _project;
+    if (p == null) return false;
+
+    final Object? found =
+        p.videoTracks.where((e) => e.id == id).firstOrNull ??
+        p.audioTracks.where((e) => e.id == id).firstOrNull ??
+        p.overlayTracks.where((e) => e.id == id).firstOrNull ??
+        p.textLayers.where((e) => e.id == id).firstOrNull ??
+        p.stickerLayers.where((e) => e.id == id).firstOrNull ??
+        p.shapeLayers.where((e) => e.id == id).firstOrNull;
+    if (found == null) return false;
+
+    state = state.copyWith(copiedObject: found);
+    return true;
+  }
+
+  /// Paste the last copied object at the current playhead position.
+  String? pasteAtPlayhead() {
+    final p = _project;
+    final copied = state.copiedObject;
+    if (p == null || copied == null) return null;
+
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final pos = state.currentPosition;
+    String? newId;
+    ReelProject updated;
+
+    if (copied is ReelVideoTrack) {
+      newId = 'vid_paste_$stamp';
+      final dup = copied.copyWith(
+        id: newId,
+        startTime: copied.startTime + copied.trimmedDuration,
+      );
+      final list = [...p.videoTracks, dup];
+      _reflow(list);
+      updated = p.copyWith(videoTracks: list);
+    } else if (copied is ReelAudioTrack) {
+      newId = 'aud_paste_$stamp';
+      final dup = ReelAudioTrack(
+        id: newId,
+        sourcePath: copied.sourcePath,
+        startTime: pos,
+        trimStart: copied.trimStart,
+        trimEnd: copied.trimEnd,
+        volume: copied.volume,
+        mute: copied.mute,
+        fadeIn: copied.fadeIn,
+        fadeOut: copied.fadeOut,
+      );
+      updated = p.copyWith(audioTracks: [...p.audioTracks, dup]);
+    } else if (copied is ReelOverlayTrack) {
+      newId = 'ovl_paste_$stamp';
+      final dur = copied.endTime > copied.startTime
+          ? copied.endTime - copied.startTime
+          : const Duration(seconds: 3);
+      final dup = copied.copyWith(
+        id: newId,
+        startTime: pos,
+        endTime: pos + dur,
+        zIndex: copied.zIndex + 1,
+      );
+      updated = p.copyWith(overlayTracks: [...p.overlayTracks, dup]);
+    } else if (copied is ReelTextLayer) {
+      newId = 'txt_paste_$stamp';
+      final dur = copied.endTime > copied.startTime
+          ? copied.endTime - copied.startTime
+          : const Duration(seconds: 3);
+      final dup = copied.copyWith(
+        id: newId,
+        startTime: pos,
+        endTime: pos + dur,
+        zIndex: copied.zIndex + 1,
+      );
+      updated = p.copyWith(textLayers: [...p.textLayers, dup]);
+    } else if (copied is ReelStickerLayer) {
+      newId = 'stk_paste_$stamp';
+      final dur = copied.endTime > copied.startTime
+          ? copied.endTime - copied.startTime
+          : const Duration(seconds: 3);
+      final dup = copied.copyWith(
+        id: newId,
+        startTime: pos,
+        endTime: pos + dur,
+        zIndex: copied.zIndex + 1,
+      );
+      updated = p.copyWith(stickerLayers: [...p.stickerLayers, dup]);
+    } else if (copied is ReelShapeLayer) {
+      newId = 'shp_paste_$stamp';
+      final dur = copied.endTime > copied.startTime
+          ? copied.endTime - copied.startTime
+          : const Duration(seconds: 3);
+      final dup = ReelShapeLayer(
+        id: newId,
+        shapeType: copied.shapeType,
+        startTime: pos,
+        endTime: pos + dur,
+        x: copied.x,
+        y: copied.y,
+        scale: copied.scale,
+        rotation: copied.rotation,
+        opacity: copied.opacity,
+        fillColor: copied.fillColor,
+        strokeColor: copied.strokeColor,
+        strokeWidth: copied.strokeWidth,
+        zIndex: copied.zIndex + 1,
+      );
+      updated = p.copyWith(shapeLayers: [...p.shapeLayers, dup]);
+    } else {
+      return null;
+    }
+
+    _pushHistory();
+    _project = updated;
+    state = state.copyWith(selectedId: newId);
+    onProjectChanged?.call(_project!);
+    return newId;
   }
 
   void splitAtPlayhead() {

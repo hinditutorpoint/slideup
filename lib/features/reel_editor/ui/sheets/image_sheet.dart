@@ -104,59 +104,92 @@ class _S extends ConsumerState<ReelImageSheet> with SingleTickerProviderStateMix
   }
   @override Widget build(BuildContext context){
     final state = ref.watch(reelImageProvider);
-    return DraggableScrollableSheet(initialChildSize: 0.78, maxChildSize: 0.92, minChildSize: 0.45, expand: false, builder:(ctx, ctrl)=> SafeArea(child: Column(children:[
-      TabBar(controller:_tab, tabs: const[Tab(icon: Icon(Icons.photo_library), text:'Local'), Tab(icon: Icon(Icons.camera_alt), text:'Camera'), Tab(icon: Icon(Icons.cloud_download), text:'Pixabay')]),
+    return DraggableScrollableSheet(initialChildSize: 0.56, maxChildSize: 0.82, minChildSize: 0.35, expand: false, builder:(ctx, ctrl)=> SafeArea(child: Column(children:[
+      Center(child: Container(margin: const EdgeInsets.only(top:6, bottom:2), width:32, height:3.5, decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(2)))),
+      TabBar(
+        controller:_tab,
+        labelStyle: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+        unselectedLabelStyle: const TextStyle(fontSize: 11.5),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+        tabs: const[
+          Tab(height: 36, child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.photo_library, size: 15), SizedBox(width: 4), Text('Device')])),
+          Tab(height: 36, child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.camera_alt, size: 15), SizedBox(width: 4), Text('Camera')])),
+          Tab(height: 36, child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.cloud_download, size: 15), SizedBox(width: 4), Text('Stock')])),
+        ],
+      ),
       Expanded(child: TabBarView(controller:_tab, children:[
         // Local — downloaded grid
-        SingleChildScrollView(controller: ctrl, child: Column(children:[
-          const SizedBox(height:8),
-          Wrap(spacing:8, runSpacing:8, children:[
+        SingleChildScrollView(controller: ctrl, padding: const EdgeInsets.symmetric(horizontal: 8), child: Column(children:[
+          const SizedBox(height:6),
+          Wrap(spacing:6, runSpacing:6, children:[
             _actionChip(Icons.photo, 'Gallery', ()=>_pick(ImageSource.gallery)),
             _actionChip(Icons.camera, 'Capture', ()=>_pick(ImageSource.camera)),
           ]),
-          const Divider(),
-          if(state.localDownloaded.isEmpty) Padding(padding: const EdgeInsets.all(24), child: Text('No downloaded images', style: Theme.of(context).textTheme.bodySmall)),
+          const Divider(height: 12),
+          if(state.localDownloaded.isEmpty) Padding(padding: const EdgeInsets.all(16), child: Text('No downloaded images', style: Theme.of(context).textTheme.bodySmall)),
           LayoutBuilder(builder:(c, bc){
-            final w = (bc.maxWidth-24)/3;
-            return Wrap(spacing:8, runSpacing:8, children:[for(final img in state.localDownloaded) () {
+            final w = (bc.maxWidth-18)/4;
+            return Wrap(spacing:6, runSpacing:6, children:[for(final img in state.localDownloaded) () {
               final local = img.localPath;
               final valid = local != null && local.isNotEmpty;
               return GestureDetector(
                 onTap: valid ? () => _addOverlay(local) : null,
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(6),
                   child: valid
-                      ? Image.file(File(local), width:w, height:w, fit:BoxFit.cover, errorBuilder:(a,b,c)=>Container(width:w,height:w,color:Colors.white10, child: const Icon(Icons.broken_image)))
-                      : Container(width:w, height:w, color: Colors.white10, child: const Icon(Icons.broken_image)),
+                      ? Image.file(File(local), width:w, height:w, fit:BoxFit.cover, errorBuilder:(a,b,c)=>Container(width:w,height:w,color:Colors.white10, child: const Icon(Icons.broken_image, size: 16)))
+                      : Container(width:w, height:w, color: Colors.white10, child: const Icon(Icons.broken_image, size: 16)),
                 ),
               );
             }() ]);})
         ])),
         // Camera quick
         Center(child: Column(mainAxisSize:MainAxisSize.min, children:[
-          const Icon(Icons.camera_alt, size:48, color: Colors.white30),
-          const SizedBox(height:12),
-          FilledButton.icon(onPressed: ()=>_pick(ImageSource.camera), icon: const Icon(Icons.camera), label: const Text('Open Camera')),
+          const Icon(Icons.camera_alt, size:36, color: Colors.white30),
           const SizedBox(height:8),
-          OutlinedButton.icon(onPressed: ()=>_pick(ImageSource.gallery), icon: const Icon(Icons.collections), label: const Text('Pick from Gallery')),
+          FilledButton.icon(onPressed: ()=>_pick(ImageSource.camera), icon: const Icon(Icons.camera, size: 16), label: const Text('Open Camera'), style: FilledButton.styleFrom(visualDensity: VisualDensity.compact)),
+          const SizedBox(height:6),
+          OutlinedButton.icon(onPressed: ()=>_pick(ImageSource.gallery), icon: const Icon(Icons.collections, size: 16), label: const Text('Pick from Gallery'), style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact)),
         ])),
         // Pixabay
         Column(children:[
-          Padding(padding: const EdgeInsets.all(8), child: Row(children:[
-            Expanded(child: TextField(controller:_search, decoration: const InputDecoration(hintText:'Search Pixabay...', isDense:true, border: OutlineInputBorder()), onSubmitted:(v)=>ref.read(reelImageProvider.notifier).search(v))),
-            const SizedBox(width:8),
-            IconButton.filled(onPressed: ()=>ref.read(reelImageProvider.notifier).search(_search.text), icon: const Icon(Icons.search)),
+          Padding(padding: const EdgeInsets.fromLTRB(8, 6, 8, 4), child: Row(children:[
+            Expanded(child: TextField(controller:_search, style: const TextStyle(fontSize: 12.5), decoration: const InputDecoration(hintText:'Search Pixabay...', isDense:true, contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8), border: OutlineInputBorder()), onSubmitted:(v)=>ref.read(reelImageProvider.notifier).search(v))),
+            const SizedBox(width:6),
+            IconButton.filled(onPressed: ()=>ref.read(reelImageProvider.notifier).search(_search.text), icon: const Icon(Icons.search, size: 18), visualDensity: VisualDensity.compact),
           ])),
-          if(state.loading) const LinearProgressIndicator(),
-          if(state.error!=null) Padding(padding: const EdgeInsets.all(8), child: Text(state.error!, style: const TextStyle(color:Colors.redAccent, fontSize:12))),
-          Expanded(child: GridView.builder(controller: ctrl, padding: const EdgeInsets.all(8), gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:3, crossAxisSpacing:8, mainAxisSpacing:8), itemCount: state.pixabay.length, itemBuilder:(c,i){
+          if(state.loading) const LinearProgressIndicator(minHeight: 2),
+          if(state.error!=null) Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), child: Text(state.error!, style: const TextStyle(color:Colors.redAccent, fontSize:11))),
+          Expanded(child: GridView.builder(controller: ctrl, padding: const EdgeInsets.all(6), gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:4, crossAxisSpacing:6, mainAxisSpacing:6), itemCount: state.pixabay.length, itemBuilder:(c,i){
             final img = state.pixabay[i];
+            final downloadedMatch = state.localDownloaded
+                .where((d) =>
+                    d.id == img.id &&
+                    d.localPath != null &&
+                    d.localPath!.isNotEmpty)
+                .firstOrNull;
+            final isDownloaded = img.isDownloaded || downloadedMatch != null;
+            final localPath = (img.localPath != null && img.localPath!.isNotEmpty)
+                ? img.localPath
+                : downloadedMatch?.localPath;
             return GestureDetector(onTap: () async {
+              if (localPath != null && File(localPath).existsSync()) {
+                _addOverlay(localPath);
+                return;
+              }
               final path = await ref.read(reelImageProvider.notifier).downloadAndValidate(img);
-              if(path!=null) _addOverlay(path);
+              if(path!=null) {
+                await ref.read(reelImageProvider.notifier).loadDownloaded();
+                _addOverlay(path);
+              }
             }, child: Stack(fit:StackFit.expand, children:[
-              ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.network(img.thumbnailUrl, fit:BoxFit.cover, errorBuilder:(a,b,c)=>Container(color:Colors.white10))),
-              Positioned(right:4,bottom:4, child: Container(padding: const EdgeInsets.symmetric(horizontal:6,vertical:2), decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(10)), child: const Icon(Icons.download, size:12, color:Colors.white))),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: (localPath != null && File(localPath).existsSync())
+                    ? Image.file(File(localPath), fit: BoxFit.cover, errorBuilder:(a,b,c)=>Container(color:Colors.white10))
+                    : Image.network(img.thumbnailUrl, fit:BoxFit.cover, errorBuilder:(a,b,c)=>Container(color:Colors.white10)),
+              ),
+              Positioned(right:4,bottom:4, child: Container(padding: const EdgeInsets.symmetric(horizontal:6,vertical:2), decoration: BoxDecoration(color: isDownloaded ? Colors.green.withValues(alpha: 0.85) : Colors.black54, borderRadius: BorderRadius.circular(10)), child: Icon(isDownloaded ? Icons.check : Icons.download, size:12, color:Colors.white))),
             ]));
           })),
         ]),
