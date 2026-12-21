@@ -21,17 +21,17 @@ class ThumbnailPreviewWidget extends StatelessWidget {
 
     return Center(
       child: Container(
-        width: 140,
-        padding: const EdgeInsets.all(12),
+        width: 116,
+        padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
           color: Colors.black.withValues(alpha: 0.85),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
           border: Border.all(color: Colors.white24, width: 1),
           boxShadow: [
             BoxShadow(
               color: Colors.black.withValues(alpha: 0.5),
-              blurRadius: 16,
-              spreadRadius: 4,
+              blurRadius: 12,
+              spreadRadius: 2,
             ),
           ],
         ),
@@ -40,20 +40,21 @@ class ThumbnailPreviewWidget extends StatelessWidget {
           children: [
             // Thumbnail
             ClipRRect(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(6),
               child: AspectRatio(
                 aspectRatio: 16 / 9,
                 child: thumbnail != null
                     ? Image.memory(
                         thumbnail!,
                         fit: BoxFit.cover,
+                        gaplessPlayback: true,
                         errorBuilder: (_, __, ___) => _buildPlaceholder(),
                       )
                     : _buildPlaceholder(),
               ),
             ),
 
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
 
             // Seek indicator (YouTube style)
             Row(
@@ -64,28 +65,28 @@ class ThumbnailPreviewWidget extends StatelessWidget {
                       ? Icons.fast_forward_rounded
                       : Icons.fast_rewind_rounded,
                   color: Colors.white,
-                  size: 20,
+                  size: 16,
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 Text(
                   '${seekSeconds > 0 ? '+' : ''}$seekSeconds seconds',
                   style: const TextStyle(
                     color: Colors.white,
-                    fontSize: 13,
+                    fontSize: 11,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               ],
             ),
 
-            const SizedBox(height: 4),
+            const SizedBox(height: 2),
 
             // Target timestamp
             Text(
               _formatDuration(targetPosition),
               style: const TextStyle(
                 color: Colors.white70,
-                fontSize: 12,
+                fontSize: 10,
                 fontWeight: FontWeight.w500,
               ),
             ),

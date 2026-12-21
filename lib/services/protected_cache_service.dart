@@ -7,7 +7,8 @@ import 'package:crypto/crypto.dart';
 import 'package:cryptography/cryptography.dart' as crypto_gcm;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:path/path.dart' as p;
+
+import 'crypto_worker.dart';
 
 /// Encrypted `.hlv` cache container mirroring desktop `protected_cache.rs`.
 ///
@@ -58,8 +59,9 @@ class ProtectedCacheService {
     }
 
     final rng = Random.secure();
-    final generated =
-        Uint8List.fromList(List<int>.generate(32, (_) => rng.nextInt(256)));
+    final generated = Uint8List.fromList(
+      List<int>.generate(32, (_) => rng.nextInt(256)),
+    );
     await _secureStorage.write(
       key: _masterKeyStorageKey,
       value: base64Encode(generated),
@@ -129,16 +131,30 @@ class ProtectedCacheService {
       index: index,
     );
     final nonce = _randomNonce();
+    final aad = Uint8List.fromList(
+      _aad(scopeId: scopeId, kind: kind, mediaId: mediaId, index: index),
+    );
+
+    // Keep AES-GCM off the UI isolate. The worker returns
+    // nonce || ciphertext || mac, which is exactly the container payload.
+    final sealed = await CryptoWorker.instance.encrypt(
+      key: derived,
+      plaintext: plaintext,
+      aad: aad,
+    );
+    if (sealed != null) {
+      return (BytesBuilder(copy: false)
+            ..add(_magic)
+            ..add(sealed))
+          .toBytes();
+    }
+
+    // Fallback when the crypto isolate is unavailable: encrypt inline.
     final box = await _aesGcm.encrypt(
       plaintext,
       secretKey: crypto_gcm.SecretKey(derived),
       nonce: nonce,
-      aad: _aad(
-        scopeId: scopeId,
-        kind: kind,
-        mediaId: mediaId,
-        index: index,
-      ),
+      aad: aad,
     );
     final output = BytesBuilder(copy: false)
       ..add(_magic)
@@ -178,25 +194,41 @@ class ProtectedCacheService {
       mediaId: mediaId,
       index: index,
     );
+    final aad = Uint8List.fromList(
+      _aad(scopeId: scopeId, kind: kind, mediaId: mediaId, index: index),
+    );
+
+    // Decrypt on the crypto worker: stored[4..] is nonce || ciphertext || mac.
+    final plain = await CryptoWorker.instance.decrypt(
+      key: derived,
+      box: Uint8List.fromList(stored.sublist(4)),
+      aad: aad,
+    );
+    if (plain != null) return plain;
+
+    // Fallback (worker unavailable, or the box failed authentication there).
+    // A tampered container still throws from the local path, which callers
+    // rely on to discard the unreadable file.
     final box = crypto_gcm.SecretBox(
       cipherText,
       nonce: nonce,
       mac: crypto_gcm.Mac(macBytes),
     );
-    final plain = await _aesGcm.decrypt(
+    final localPlain = await _aesGcm.decrypt(
       box,
       secretKey: crypto_gcm.SecretKey(derived),
-      aad: _aad(
-        scopeId: scopeId,
-        kind: kind,
-        mediaId: mediaId,
-        index: index,
-      ),
+      aad: aad,
     );
-    return Uint8List.fromList(plain);
+    return Uint8List.fromList(localPlain);
   }
 
-  /// Atomically writes an encrypted `.hlv` file using a `.tmp` staging file.
+  int _tempSeq = 0;
+
+  /// Atomically writes an encrypted `.hlv` file using a unique `.tmp` staging
+  /// file. The unique name matters: two writers for the same cache key (e.g.
+  /// concurrent thumbnail requests) used to share one `.tmp` path, so one
+  /// writer renamed it away while the other was still writing and the second
+  /// rename failed with PathNotFoundException.
   Future<void> writeFile({
     required File file,
     required Uint8List plaintext,
@@ -216,12 +248,27 @@ class ProtectedCacheService {
     if (!await parent.exists()) {
       await parent.create(recursive: true);
     }
-    final tempFile = File('${p.withoutExtension(file.path)}.tmp');
-    await tempFile.writeAsBytes(encrypted, flush: true);
-    if (await file.exists()) {
-      await file.delete();
+    final tempFile = File(
+      '${file.path}.${DateTime.now().microsecondsSinceEpoch}_${_tempSeq++}.tmp',
+    );
+    try {
+      await tempFile.writeAsBytes(encrypted, flush: true);
+      try {
+        // POSIX (Android) rename replaces the destination atomically.
+        await tempFile.rename(file.path);
+      } on FileSystemException {
+        if (await file.exists()) {
+          await file.delete();
+        }
+        await tempFile.rename(file.path);
+      }
+    } finally {
+      try {
+        if (await tempFile.exists()) await tempFile.delete();
+      } catch (_) {
+        // Best-effort cleanup of the staging file.
+      }
     }
-    await tempFile.rename(file.path);
   }
 
   /// Reads and decrypts a `.hlv` file. Missing files return `null`.
@@ -234,8 +281,9 @@ class ProtectedCacheService {
     String scopeId = defaultScopeId,
   }) async {
     if (!await file.exists()) return null;
+    Uint8List? stored;
     try {
-      final stored = await file.readAsBytes();
+      stored = await file.readAsBytes();
       return await decrypt(
         stored: stored,
         kind: kind,
@@ -244,9 +292,16 @@ class ProtectedCacheService {
         scopeId: scopeId,
       );
     } catch (e) {
-      debugPrint('⚠️ Discarding unreadable protected cache file: $e');
+      debugPrint(
+        '⚠️ Discarding unreadable protected cache file ${file.path}: $e',
+      );
       try {
-        await file.delete();
+        // A concurrent writer may have replaced the file while the failed
+        // bytes were authenticated; only delete exactly what we read.
+        final current = await file.exists() ? await file.readAsBytes() : null;
+        if (stored != null && current != null && listEquals(current, stored)) {
+          await file.delete();
+        }
       } catch (_) {}
       return null;
     }

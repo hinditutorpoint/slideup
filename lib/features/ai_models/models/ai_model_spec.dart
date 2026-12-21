@@ -22,6 +22,11 @@ class AiModelSpec {
   final String url;
   final String fileName;
   final int estimatedBytes;
+
+  /// Optional SHA-256 hex digest of the downloaded [fileName]. When present,
+  /// [AiModelManager] verifies the archive before promoting it to its final
+  /// path. Leave null until a verified digest is published for the model.
+  final String? sha256;
   final IconData icon;
   final Color accent;
 
@@ -34,13 +39,16 @@ class AiModelSpec {
     required this.url,
     required this.fileName,
     required this.estimatedBytes,
+    this.sha256,
     required this.icon,
     required this.accent,
   });
 
   String get estimatedSizeLabel {
     final mb = estimatedBytes / (1024 * 1024);
-    return mb < 10 ? '${mb.toStringAsFixed(2)} MB' : '${mb.toStringAsFixed(1)} MB';
+    return mb < 10
+        ? '${mb.toStringAsFixed(2)} MB'
+        : '${mb.toStringAsFixed(1)} MB';
   }
 
   /// All URLs verified HTTP 200 OK with exact Content-Length sizes.
@@ -96,6 +104,19 @@ class AiModelSpec {
       estimatedBytes: 118069658, // 112.60 MB
       icon: Icons.closed_caption_rounded,
       accent: Color(0xFF5B8CFF),
+    ),
+    AiModelSpec(
+      id: 'auto_captions_streaming',
+      category: AiModelCategory.captions,
+      title: 'Live Captions (Streaming)',
+      modelName: 'Streaming Zipformer 20M (INT8)',
+      description: 'Real-time offline captions while a video plays.',
+      url:
+          'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2',
+      fileName: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2',
+      estimatedBytes: 127887156, // 121.96 MB
+      icon: Icons.mic_rounded,
+      accent: Color(0xFFF59E0B),
     ),
     AiModelSpec(
       id: 'auto_punctuation_en',

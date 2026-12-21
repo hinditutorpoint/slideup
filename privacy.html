@@ -157,7 +157,7 @@
         <div class="header">
             <span class="badge">Legal Document</span>
             <h1>Privacy Policy</h1>
-            <p class="updated-date">Last Updated: December 19, 2026</p>
+            <p class="updated-date">Last Updated: December 21, 2026</p>
         </div>
 
         <p>The <strong>SlideUp Open Source Project</strong> ("we," "our," or "us") operates the <strong>Slideup Media Player</strong> mobile application (the "App"). This Privacy Policy explains how we access, use, store, and safeguard information when you use our App.</p>
@@ -177,7 +177,10 @@
         <p>App preferences, playback history, bookmarks, download records, and playlists are stored locally on your device using SQLite, Hive, and Android secure storage. Sensitive vault keys, SAF folder grants, databases, and temporary decrypted caches are excluded from Android cloud backups and device transfers.</p>
 
         <h3>1.3 Network &amp; Online Content</h3>
-        <p>When you voluntarily use online features (IPTV playlists, Archive.org search, AdGuard filter list updates, Pixabay stock media, AI image generation, Google Cast, or the in-app private browser), standard network requests are routed directly to the respective destination servers. We do not store or track your browsing history on remote servers.</p>
+        <p>When you voluntarily use online features (IPTV playlists, Archive.org search, AdGuard filter list updates, Pixabay stock media, optional AI model downloads, the optional AI Editing Planner, AI image generation, Google Cast, or the in-app private browser), standard network requests are routed directly to the respective destination servers. We do not store or track your browsing history on remote servers.</p>
+
+        <h3>1.4 On-Device AI Processing</h3>
+        <p>Video Player AI tools (automatic subtitles, transcript search, silence detection, chapter detection, audio event detection, on-device speech denoising and text-to-speech readout) run locally on your device using downloaded model files. Your audio and video content is <strong>not</strong> uploaded to our servers. The optional AI Editing Planner and AI Image Generation features are the only AI features that transmit text prompts, and only when you configure a provider and use those features.</p>
 
         <h2>2. Permissions and Their Purposes</h2>
         <ul>
@@ -199,7 +202,9 @@
             <li><strong>User-Provided IPTV / M3U Playlists &amp; XTream Servers:</strong> Direct streaming from URLs you supply. HTTPS is enforced by default via Android Network Security Configuration.</li>
             <li><strong>AdGuard Filter Lists (GitHub):</strong> Downloaded locally from <code>raw.githubusercontent.com/AdguardTeam/AdguardFilters</code> solely to block advertising and tracking domains inside the private browser.</li>
             <li><strong>Pixabay Stock Media API (optional, when configured):</strong> Search and preview of royalty-free stock media and music inside the editor.</li>
-            <li><strong>AI Image Generation APIs (optional, when configured):</strong> Prompts you submit are sent to your chosen provider (Stability AI, OpenAI, Replicate, DeepAI, Lexica, OpenRouter) or the project Cloudflare Worker endpoint (<code>smplus.hinditutorpoint.workers.dev</code>).</li>
+            <li><strong>AI Model Download Hosts (GitHub, Hugging Face, optional):</strong> On-device AI model files (speech recognition, speech enhancement, voice activity detection, punctuation, audio tagging, upscaling, background removal, text-to-speech) are downloaded only when you explicitly request them in Settings &rarr; AI Models. No personal data is sent in these requests.</li>
+            <li><strong>AI Editing Planner (optional, when configured):</strong> When you connect your own Gemini, OpenAI, or OpenAI-compatible API key, the text editing instruction you enter is sent to that provider so it can be converted into an edit plan. API keys are stored encrypted using Android secure storage and are never sent anywhere except the provider you configured.</li>
+            <li><strong>AI Image Generation APIs (optional, when configured):</strong> Text prompts you submit are sent to your chosen provider (Stability AI, OpenAI, Replicate, DeepAI, Lexica, OpenRouter) or the developer-operated Cloudflare Worker endpoint (<code>smplus.hinditutorpoint.workers.dev</code>). We do not retain submitted prompts on our own servers.</li>
             <li><strong>Google Cast:</strong> Local-network media casting powered by the Google Play services Cast framework.</li>
             <li><strong>Embedded WebView (Private Browser):</strong> Websites you visit operate under their own privacy policies. Private mode disables persistent caching and third-party cookies, enables Safe Browsing, and blocks mixed HTTP/HTTPS content.</li>
         </ul>

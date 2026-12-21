@@ -1,7 +1,7 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
-import 'package:archive/archive.dart';
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:flutter/foundation.dart';
@@ -10,6 +10,7 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
 import '../models/ai_model_spec.dart';
 import 'ai_model_manager.dart';
+import 'model_archive_extractor.dart';
 
 class CaptionSegment {
   final Duration start;
@@ -48,8 +49,24 @@ class AiMediaService {
   AiMediaService._();
   static final AiMediaService instance = AiMediaService._();
 
-  static const int _chunkSeconds = 15;
+  // Whisper's encoder always consumes 30 s of audio per pass, so decoding in
+  // 30 s chunks avoids paying for two padded encoder passes per 30 s of speech.
+  static const int _chunkSeconds = 30;
   static const int _sampleRate = 16000;
+
+  /// CPU threads for Whisper: keep one core for UI/audio playback and cap at
+  /// 4 (diminishing returns and thermal throttling on mobile SoCs).
+  static int _whisperThreads() {
+    final cores = Platform.numberOfProcessors;
+    if (cores <= 1) return 1;
+    return (cores - 1).clamp(2, 4);
+  }
+
+  /// Upper bound for sherpa-ONNX audio tasks. The full mono WAV is loaded into
+  /// RAM as float32 (~230 MB per hour of video), so very long inputs must be
+  /// trimmed first to avoid OOM crashes on mid-range devices.
+  static const int _maxAudioSeconds = 900; // 15 minutes
+  static const int _audioWindowSeconds = 300; // 5-minute streaming window
   bool _busy = false;
   bool get isBusy => _busy;
 
@@ -73,6 +90,8 @@ class AiMediaService {
     if (videoPath.isEmpty || !await File(videoPath).exists()) {
       return const AiTaskResult.fail('Source video file not found.');
     }
+    final tooLong = await _checkAudioDuration(videoPath, 'Noise Reduction');
+    if (tooLong != null) return AiTaskResult.fail(tooLong);
 
     _busy = true;
     final tmpDir = await getTemporaryDirectory();
@@ -199,22 +218,62 @@ class AiMediaService {
     final inWav = '${tmpDir.path}/ai_vad_in_$stamp.wav';
 
     try {
-      final extracted = await _extractMonoWav(videoPath, inWav);
-      if (!extracted) {
-        return const AiTaskResult.fail('Video has no readable audio track.');
+      final durationSec = await _probeDurationSeconds(videoPath);
+      final allRaw = <({int startMs, int endMs})>[];
+
+      if (durationSec == null) {
+        // Duration unknown: process one bounded window.
+        final extracted = await _extractMonoWav(
+          videoPath,
+          inWav,
+          maxSeconds: _maxAudioSeconds,
+        );
+        if (!extracted) {
+          return const AiTaskResult.fail('Video has no readable audio track.');
+        }
+        allRaw.addAll(
+          await Isolate.run(
+            () => _vadIsolate(
+              modelPath: modelPath,
+              wavPath: inWav,
+              minSilenceSeconds: minSilenceSeconds,
+              minSpeechSeconds: minSpeechSeconds,
+              offsetMs: 0,
+            ),
+          ),
+        );
+      } else {
+        for (int start = 0; start < durationSec; start += _audioWindowSeconds) {
+          final extracted = await _extractMonoWav(
+            videoPath,
+            inWav,
+            startSeconds: start,
+            maxSeconds: _audioWindowSeconds,
+          );
+          if (!extracted) {
+            if (start == 0) {
+              return const AiTaskResult.fail(
+                'Video has no readable audio track.',
+              );
+            }
+            break;
+          }
+          final raw = await Isolate.run(
+            () => _vadIsolate(
+              modelPath: modelPath,
+              wavPath: inWav,
+              minSilenceSeconds: minSilenceSeconds,
+              minSpeechSeconds: minSpeechSeconds,
+              offsetMs: start * 1000,
+            ),
+          );
+          allRaw.addAll(raw);
+          await _safeDelete(inWav);
+        }
       }
 
-      final raw = await Isolate.run(
-        () => _vadIsolate(
-          modelPath: modelPath,
-          wavPath: inWav,
-          minSilenceSeconds: minSilenceSeconds,
-          minSpeechSeconds: minSpeechSeconds,
-        ),
-      );
-
       final spans = [
-        for (final r in raw)
+        for (final r in allRaw)
           SpeechSpan(
             start: Duration(milliseconds: r.startMs),
             end: Duration(milliseconds: r.endMs),
@@ -238,6 +297,7 @@ class AiMediaService {
     required String wavPath,
     required double minSilenceSeconds,
     required double minSpeechSeconds,
+    int offsetMs = 0,
   }) {
     sherpa.initBindings();
     final wave = sherpa.readWave(wavPath);
@@ -287,7 +347,10 @@ class AiMediaService {
                 ((seg.start + seg.samples.length) * 1000 / wave.sampleRate)
                     .round();
             if (endMs > startMs + 120) {
-              results.add((startMs: startMs, endMs: endMs));
+              results.add((
+                startMs: startMs + offsetMs,
+                endMs: endMs + offsetMs,
+              ));
             }
           }
         }
@@ -303,7 +366,7 @@ class AiMediaService {
               ((seg.start + seg.samples.length) * 1000 / wave.sampleRate)
                   .round();
           if (endMs > startMs + 120) {
-            results.add((startMs: startMs, endMs: endMs));
+            results.add((startMs: startMs + offsetMs, endMs: endMs + offsetMs));
           }
         }
       }
@@ -318,7 +381,14 @@ class AiMediaService {
   Future<AiTaskResult<List<CaptionSegment>>> generateCaptions({
     required String videoPath,
     String language = 'en',
+    void Function(double progress, String label)? onProgress,
   }) async {
+    void report(double progress, String label) {
+      try {
+        onProgress?.call(progress.clamp(0.0, 1.0), label);
+      } catch (_) {}
+    }
+
     if (_busy) {
       return const AiTaskResult.fail('Another AI task is already running.');
     }
@@ -352,15 +422,17 @@ class AiMediaService {
 
     try {
       final modelsDir = await AiModelManager.instance.getModelsDirectory();
-      final extractDir = isMulti
-          ? '${modelsDir.path}/whisper_tiny_multi'
-          : '${modelsDir.path}/whisper_tiny_en';
+      report(0.01, 'Preparing caption model...');
+      final extractDir = ModelArchiveExtractor.extractDirPath(
+        modelId: isMulti
+            ? 'auto_captions_whisper_multi'
+            : 'auto_captions_whisper_tiny',
+        modelsDirPath: modelsDir.path,
+      );
 
-      final paths = await Isolate.run(
-        () => _ensureWhisperExtracted(
-          archivePath: archivePath,
-          extractDir: extractDir,
-        ),
+      final paths = await ModelArchiveExtractor.ensureWhisperExtractedIsolated(
+        archivePath: archivePath,
+        extractDir: extractDir,
       );
       if (paths == null) {
         return const AiTaskResult.fail(
@@ -370,30 +442,77 @@ class AiMediaService {
 
       ({String model, String vocab})? punctPaths;
       if (punctArchivePath != null && language == 'en') {
-        punctPaths = await Isolate.run(
-          () => _ensurePunctExtracted(
-            archivePath: punctArchivePath,
-            extractDir: '${modelsDir.path}/online_punct_en',
+        punctPaths = await ModelArchiveExtractor.ensurePunctExtractedIsolated(
+          archivePath: punctArchivePath,
+          extractDir: ModelArchiveExtractor.extractDirPath(
+            modelId: 'auto_punctuation_en',
+            modelsDirPath: modelsDir.path,
           ),
         );
       }
 
-      final extracted = await _extractMonoWav(videoPath, inWav);
-      if (!extracted) {
+      final lang = isMulti ? '' : 'en';
+      final threads = _whisperThreads();
+      final raw = <({int startMs, int endMs, String text})>[];
+
+      // Extract the first bounded window. Its FFmpeg banner carries the total
+      // duration, removing the separate duration-probe FFmpeg process.
+      report(0.04, 'Extracting audio...');
+      final first = await _extractMonoWavInfo(
+        videoPath,
+        inWav,
+        maxSeconds: _audioWindowSeconds,
+      );
+      if (!first.ok) {
         return const AiTaskResult.fail('Video has no readable audio track.');
       }
+      final totalSec =
+          first.durationSec ??
+          first.extractedSec?.ceil() ??
+          _audioWindowSeconds;
+      final windowCount = totalSec <= 0
+          ? 1
+          : (totalSec - 1) ~/ _audioWindowSeconds + 1;
 
-      final raw = await Isolate.run(
-        () => _transcribeIsolate(
+      for (int window = 0; window < windowCount; window++) {
+        final startSec = window * _audioWindowSeconds;
+        if (window > 0) {
+          report(0.04, 'Extracting audio...');
+          final extracted = await _extractMonoWav(
+            videoPath,
+            inWav,
+            startSeconds: startSec,
+            maxSeconds: _audioWindowSeconds,
+          );
+          if (!extracted) break;
+        }
+
+        final wavSec =
+            _wavDurationSeconds(inWav) ?? _audioWindowSeconds.toDouble();
+        if (wavSec <= 0.05) {
+          await _safeDelete(inWav);
+          break;
+        }
+
+        final part = await _runTranscription(
           encoder: paths.encoder,
           decoder: paths.decoder,
           tokens: paths.tokens,
           wavPath: inWav,
-          language: isMulti ? '' : 'en',
+          language: lang,
+          numThreads: threads,
           punctModel: punctPaths?.model,
           punctVocab: punctPaths?.vocab,
-        ),
-      );
+          offsetMs: startSec * 1000,
+          onProgress: (done, total) {
+            final overall = (window + done / total) / windowCount;
+            final pct = (overall * 100).round().clamp(0, 100);
+            report(0.05 + overall * 0.92, 'Transcribing audio... $pct%');
+          },
+        );
+        raw.addAll(part);
+        await _safeDelete(inWav);
+      }
 
       final segments = [
         for (final r in raw)
@@ -407,6 +526,7 @@ class AiMediaService {
       if (segments.isEmpty) {
         return const AiTaskResult.fail('No speech detected in this video.');
       }
+      report(1.0, 'Subtitles ready');
       return AiTaskResult.ok(segments);
     } catch (e) {
       debugPrint('generateCaptions error: $e');
@@ -417,98 +537,155 @@ class AiMediaService {
     }
   }
 
-  static void _extractTarBz2(String archivePath, String extractDir) {
-    final dir = Directory(extractDir);
-    if (!dir.existsSync()) dir.createSync(recursive: true);
-    final bzBytes = File(archivePath).readAsBytesSync();
-    final tarBytes = BZip2Decoder().decodeBytes(bzBytes);
-    final archive = TarDecoder().decodeBytes(tarBytes);
-    for (final file in archive) {
-      if (!file.isFile) continue;
-      final outFile = File('${dir.path}/${file.name}');
-      outFile.parent.createSync(recursive: true);
-      outFile.writeAsBytesSync(file.content as List<int>, flush: true);
-    }
+  /// Parses an FFmpeg input banner duration (e.g. `Duration: 00:00:50.41`).
+  static int? _parseDurationSeconds(String logs) {
+    final match = RegExp(
+      r'Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)',
+    ).firstMatch(logs);
+    if (match == null) return null;
+    final h = int.tryParse(match.group(1) ?? '') ?? 0;
+    final m = int.tryParse(match.group(2) ?? '') ?? 0;
+    final s = double.tryParse(match.group(3) ?? '') ?? 0;
+    final total = h * 3600 + m * 60 + s;
+    return total > 0 ? total.ceil() : null;
   }
 
-  static ({String encoder, String decoder, String tokens})?
-  _ensureWhisperExtracted({
-    required String archivePath,
-    required String extractDir,
-  }) {
-    final dir = Directory(extractDir);
-    ({String encoder, String decoder, String tokens})? findFiles() {
-      if (!dir.existsSync()) return null;
-      String? enc;
-      String? dec;
-      String? tok;
-      for (final entity in dir.listSync(recursive: true)) {
-        if (entity is! File) continue;
-        final name = entity.path.toLowerCase();
-        if (name.endsWith('encoder.int8.onnx')) {
-          enc = entity.path;
-        } else if (enc == null && name.endsWith('encoder.onnx')) {
-          enc = entity.path;
-        } else if (name.endsWith('decoder.int8.onnx')) {
-          dec = entity.path;
-        } else if (dec == null && name.endsWith('decoder.onnx')) {
-          dec = entity.path;
-        } else if (name.endsWith('tokens.txt')) {
-          tok = entity.path;
-        }
-      }
-      if (enc != null && dec != null && tok != null) {
-        return (encoder: enc, decoder: dec, tokens: tok);
-      }
+  /// Reads the container duration from FFmpeg's `-i` banner. Returns null when
+  /// duration cannot be determined (caller should not block the task then).
+  static Future<int?> _probeDurationSeconds(String inputPath) async {
+    try {
+      final session = await FFmpegKit.executeWithArguments(['-i', inputPath]);
+      final logs = await session.getAllLogsAsString() ?? '';
+      return _parseDurationSeconds(logs);
+    } catch (_) {
       return null;
     }
-
-    final existing = findFiles();
-    if (existing != null) return existing;
-    _extractTarBz2(archivePath, extractDir);
-    return findFiles();
   }
 
-  static ({String model, String vocab})? _ensurePunctExtracted({
-    required String archivePath,
-    required String extractDir,
-  }) {
-    final dir = Directory(extractDir);
-    ({String model, String vocab})? findFiles() {
-      if (!dir.existsSync()) return null;
-      String? model;
-      String? vocab;
-      for (final entity in dir.listSync(recursive: true)) {
-        if (entity is! File) continue;
-        final name = entity.path.toLowerCase();
-        if (name.endsWith('.int8.onnx')) {
-          model = entity.path;
-        } else if (model == null && name.endsWith('.onnx')) {
-          model = entity.path;
-        } else if (name.endsWith('bpe.vocab')) {
-          vocab = entity.path;
-        }
-      }
-      if (model != null && vocab != null) {
-        return (model: model, vocab: vocab);
-      }
+  /// Duration of a 16 kHz mono 16-bit PCM WAV extracted by [_extractMonoWav].
+  static double? _wavDurationSeconds(String wavPath) {
+    try {
+      final len = File(wavPath).lengthSync();
+      if (len <= 44) return null;
+      return (len - 44) / (2 * _sampleRate);
+    } catch (_) {
       return null;
     }
-
-    final existing = findFiles();
-    if (existing != null) return existing;
-    _extractTarBz2(archivePath, extractDir);
-    return findFiles();
   }
 
-  static List<({int startMs, int endMs, String text})> _transcribeIsolate({
+  /// Returns an error message when the input exceeds the safe on-device AI
+  /// audio length, otherwise null.
+  Future<String?> _checkAudioDuration(String inputPath, String label) async {
+    final seconds = await _probeDurationSeconds(inputPath);
+    if (seconds == null || seconds <= _maxAudioSeconds) return null;
+    final maxMinutes = _maxAudioSeconds ~/ 60;
+    final actualMinutes = (seconds / 60).ceil();
+    return '$label supports videos up to $maxMinutes minutes '
+        '(this one is about $actualMinutes minutes). Trim the clip first.';
+  }
+
+  /// Runs [_transcribeCore] in a worker isolate and forwards chunk progress
+  /// back to the main isolate.
+  static Future<List<({int startMs, int endMs, String text})>>
+  _runTranscription({
     required String encoder,
     required String decoder,
     required String tokens,
     required String wavPath,
     required String language,
+    required int numThreads,
     String? punctModel,
     String? punctVocab,
+    int offsetMs = 0,
+    void Function(int done, int total)? onProgress,
+  }) async {
+    final receivePort = ReceivePort();
+    Isolate? isolate;
+    final completer =
+        Completer<List<({int startMs, int endMs, String text})>>();
+    receivePort.listen((message) {
+      if (completer.isCompleted) return;
+      if (message == null) {
+        completer.completeError(
+          StateError('Transcription isolate exited unexpectedly.'),
+        );
+        return;
+      }
+      if (message is! Map) return;
+      final type = message['type'];
+      if (type == 'progress') {
+        final done = message['done'];
+        final total = message['total'];
+        if (done is int && total is int) onProgress?.call(done, total);
+      } else if (type == 'done') {
+        final result = message['result'];
+        completer.complete(
+          result is List
+              ? result.cast<({int startMs, int endMs, String text})>()
+              : const [],
+        );
+      } else if (type == 'error') {
+        completer.completeError(StateError('${message['error']}'));
+      }
+    });
+    try {
+      isolate = await Isolate.spawn(_transcribeEntry, <Object?>[
+        receivePort.sendPort,
+        encoder,
+        decoder,
+        tokens,
+        wavPath,
+        language,
+        numThreads,
+        punctModel,
+        punctVocab,
+        offsetMs,
+      ], onExit: receivePort.sendPort);
+      return await completer.future;
+    } finally {
+      isolate?.kill(priority: Isolate.immediate);
+      receivePort.close();
+    }
+  }
+
+  static void _transcribeEntry(List<Object?> args) {
+    final sendPort = args[0] as SendPort;
+    try {
+      final result = _transcribeCore(
+        encoder: args[1] as String,
+        decoder: args[2] as String,
+        tokens: args[3] as String,
+        wavPath: args[4] as String,
+        language: args[5] as String,
+        numThreads: args[6] as int,
+        punctModel: args[7] as String?,
+        punctVocab: args[8] as String?,
+        offsetMs: args[9] as int,
+        onProgress: (done, total) {
+          sendPort.send(<String, Object>{
+            'type': 'progress',
+            'done': done,
+            'total': total,
+          });
+        },
+      );
+      sendPort.send(<String, Object>{'type': 'done', 'result': result});
+    } catch (e) {
+      sendPort.send(<String, Object>{'type': 'error', 'error': '$e'});
+    }
+  }
+
+  static List<({int startMs, int endMs, String text})> _transcribeCore({
+    required String encoder,
+    required String decoder,
+    required String tokens,
+    required String wavPath,
+    required String language,
+    required int numThreads,
+    String? punctModel,
+    String? punctVocab,
+    int offsetMs = 0,
+    void Function(int done, int total)? onProgress,
   }) {
     sherpa.initBindings();
     final wave = sherpa.readWave(wavPath);
@@ -523,7 +700,7 @@ class AiMediaService {
           task: 'transcribe',
         ),
         tokens: tokens,
-        numThreads: 2,
+        numThreads: numThreads,
         debug: false,
         provider: 'cpu',
       ),
@@ -552,38 +729,174 @@ class AiMediaService {
       }
 
       final chunkLen = wave.sampleRate * _chunkSeconds;
+      final totalChunks = (wave.samples.length / chunkLen).ceil().clamp(
+        1,
+        1 << 20,
+      );
+      int doneChunks = 0;
+      onProgress?.call(doneChunks, totalChunks);
 
       for (int offset = 0; offset < wave.samples.length; offset += chunkLen) {
         final end = (offset + chunkLen).clamp(0, wave.samples.length);
         final slice = Float32List.sublistView(wave.samples, offset, end);
-        if (slice.length < wave.sampleRate ~/ 4) continue;
+        if (slice.length < wave.sampleRate ~/ 4) {
+          doneChunks++;
+          onProgress?.call(doneChunks, totalChunks);
+          continue;
+        }
 
         final stream = recognizer.createStream();
         try {
           stream.acceptWaveform(samples: slice, sampleRate: wave.sampleRate);
           recognizer.decode(stream);
           final res = recognizer.getResult(stream);
-          var text = res.text.trim();
+          final text = res.text.trim();
           if (text.isNotEmpty) {
-            if (punct != null) {
-              try {
-                final fixed = punct.addPunct(text).trim();
-                if (fixed.isNotEmpty) text = fixed;
-              } catch (_) {}
+            final startMs =
+                (offset * 1000 / wave.sampleRate).round() + offsetMs;
+            final endMs = (end * 1000 / wave.sampleRate).round() + offsetMs;
+            final cues = _buildCaptionCues(
+              tokens: res.tokens,
+              timestamps: res.timestamps,
+              fallbackText: text,
+              chunkStartMs: startMs,
+              chunkEndMs: endMs,
+            );
+            for (final cue in cues) {
+              var cueText = cue.text;
+              if (punct != null) {
+                try {
+                  final fixed = punct.addPunct(cueText).trim();
+                  if (fixed.isNotEmpty) cueText = fixed;
+                } catch (_) {}
+              }
+              results.add((
+                startMs: cue.startMs,
+                endMs: cue.endMs,
+                text: cueText,
+              ));
             }
-            final startMs = (offset * 1000 / wave.sampleRate).round();
-            final endMs = (end * 1000 / wave.sampleRate).round();
-            results.add((startMs: startMs, endMs: endMs, text: text));
           }
         } finally {
           stream.free();
         }
+        doneChunks++;
+        onProgress?.call(doneChunks, totalChunks);
       }
       return results;
     } finally {
       punct?.free();
       recognizer?.free();
     }
+  }
+
+  /// Splits a Whisper chunk into short subtitle cues using the token-level
+  /// timestamps returned by sherpa-ONNX, so subtitles appear when each phrase
+  /// is actually spoken instead of spanning the whole 30 s decode chunk.
+  static List<({int startMs, int endMs, String text})> _buildCaptionCues({
+    required List<String> tokens,
+    required List<double> timestamps,
+    required String fallbackText,
+    required int chunkStartMs,
+    required int chunkEndMs,
+  }) {
+    if (tokens.isEmpty || timestamps.length != tokens.length) {
+      return [(startMs: chunkStartMs, endMs: chunkEndMs, text: fallbackText)];
+    }
+
+    final spanMs = (chunkEndMs - chunkStartMs).clamp(1, 1 << 30);
+    final spanSec = spanMs / 1000.0;
+    var maxTs = 0.0;
+    for (final t in timestamps) {
+      if (t.isFinite && t > maxTs) maxTs = t;
+    }
+    // sherpa-ONNX uses seconds; guard against millisecond payloads.
+    final scale = maxTs > spanSec * 1.5 + 0.5 ? 0.001 : 1.0;
+
+    final tokenTimes = <int>[];
+    var prev = 0;
+    for (final t in timestamps) {
+      final ms = ((t.isFinite ? t : 0.0) * scale * 1000).round().clamp(
+        0,
+        spanMs,
+      );
+      final abs = chunkStartMs + ms;
+      tokenTimes.add(abs < prev ? prev : abs);
+      prev = tokenTimes.last;
+    }
+
+    final cues = <({int startMs, int endMs, String text})>[];
+    final buf = StringBuffer();
+    int? cueFirstToken;
+    int cueLastToken = 0;
+    int cueWordCount = 0;
+
+    void flush(int nextTokenMs) {
+      if (cueFirstToken == null) return;
+      final raw = buf.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (raw.isNotEmpty) {
+        final start = tokenTimes[cueFirstToken!];
+        // Keep the cue on screen until shortly after the last token; don't
+        // stretch it across a long pause before the next phrase.
+        var end = tokenTimes[cueLastToken] + 650;
+        if (nextTokenMs > start && nextTokenMs < end) end = nextTokenMs;
+        final minEnd = start + 150;
+        final maxEnd = chunkEndMs > minEnd ? chunkEndMs : minEnd;
+        end = end.clamp(minEnd, maxEnd);
+        cues.add((startMs: start, endMs: end, text: raw));
+      }
+      buf.clear();
+      cueFirstToken = null;
+      cueWordCount = 0;
+    }
+
+    for (int i = 0; i < tokens.length; i++) {
+      final normalized = tokens[i]
+          .replaceAll('\u0120', ' ')
+          .replaceAll('\u2581', ' ');
+      final leadingSpace =
+          normalized.isNotEmpty && normalized.trimLeft() != normalized;
+      final piece = normalized.trim();
+      if (piece.isEmpty) continue;
+
+      final tokenMs = tokenTimes[i];
+      if (cueFirstToken == null) {
+        cueFirstToken = i;
+        cueLastToken = i;
+        cueWordCount = 1;
+        buf.write(piece);
+        continue;
+      }
+
+      final current = buf.toString().trimRight();
+      final atSentenceEnd = RegExp(
+        r'[.!?\u2026\u3002\uFF01\uFF1F]$',
+      ).hasMatch(current);
+      final durationMs = tokenMs - tokenTimes[cueFirstToken!];
+      final gapMs = tokenMs - tokenTimes[cueLastToken];
+      final shouldBreak =
+          leadingSpace &&
+          (atSentenceEnd ||
+              durationMs >= 3200 ||
+              gapMs >= 750 ||
+              cueWordCount >= 8 ||
+              current.length >= 44);
+      if (shouldBreak) flush(tokenMs);
+
+      if (cueFirstToken == null) {
+        cueFirstToken = i;
+        cueWordCount = 1;
+        buf.write(piece);
+      } else {
+        if (leadingSpace) cueWordCount++;
+        buf.write(normalized);
+      }
+      cueLastToken = i;
+    }
+    flush(chunkEndMs);
+    return cues.isEmpty
+        ? [(startMs: chunkStartMs, endMs: chunkEndMs, text: fallbackText)]
+        : cues;
   }
 
   // ── 4. Sound / Event Detection (CED Tiny Audio Tagging) ──────────────────
@@ -606,7 +919,6 @@ class AiMediaService {
     if (videoPath.isEmpty || !await File(videoPath).exists()) {
       return const AiTaskResult.fail('Source video file not found.');
     }
-
     _busy = true;
     final tmpDir = await getTemporaryDirectory();
     final stamp = DateTime.now().microsecondsSinceEpoch;
@@ -614,10 +926,11 @@ class AiMediaService {
 
     try {
       final modelsDir = await AiModelManager.instance.getModelsDirectory();
-      final paths = await Isolate.run(
-        () => _ensureCedExtracted(
-          archivePath: archivePath,
-          extractDir: '${modelsDir.path}/ced_tiny',
+      final paths = await ModelArchiveExtractor.ensureCedExtractedIsolated(
+        archivePath: archivePath,
+        extractDir: ModelArchiveExtractor.extractDirPath(
+          modelId: 'sound_events_ced_tiny',
+          modelsDirPath: modelsDir.path,
         ),
       );
       if (paths == null) {
@@ -626,7 +939,9 @@ class AiMediaService {
         );
       }
 
-      final extracted = await _extractMonoWav(videoPath, inWav);
+      // Audio tagging analyses the first 30 seconds only; extract just that
+      // window so long videos never load into RAM in full.
+      final extracted = await _extractMonoWav(videoPath, inWav, maxSeconds: 30);
       if (!extracted) {
         return const AiTaskResult.fail('Video has no readable audio track.');
       }
@@ -655,38 +970,6 @@ class AiMediaService {
       await _safeDelete(inWav);
       _busy = false;
     }
-  }
-
-  static ({String model, String labels})? _ensureCedExtracted({
-    required String archivePath,
-    required String extractDir,
-  }) {
-    final dir = Directory(extractDir);
-    ({String model, String labels})? findFiles() {
-      if (!dir.existsSync()) return null;
-      String? model;
-      String? labels;
-      for (final entity in dir.listSync(recursive: true)) {
-        if (entity is! File) continue;
-        final name = entity.path.toLowerCase();
-        if (name.endsWith('.int8.onnx')) {
-          model = entity.path;
-        } else if (model == null && name.endsWith('.onnx')) {
-          model = entity.path;
-        } else if (name.endsWith('labels.txt')) {
-          labels = entity.path;
-        }
-      }
-      if (model != null && labels != null) {
-        return (model: model, labels: labels);
-      }
-      return null;
-    }
-
-    final existing = findFiles();
-    if (existing != null) return existing;
-    _extractTarBz2(archivePath, extractDir);
-    return findFiles();
   }
 
   static List<({String name, double prob})> _audioTagIsolate({
@@ -879,11 +1162,39 @@ class AiMediaService {
 
   // ── FFmpeg helpers ───────────────────────────────────────────────────────
 
-  Future<bool> _extractMonoWav(String inputPath, String outWav) async {
+  Future<bool> _extractMonoWav(
+    String inputPath,
+    String outWav, {
+    int? startSeconds,
+    int? maxSeconds,
+  }) async {
+    final info = await _extractMonoWavInfo(
+      inputPath,
+      outWav,
+      startSeconds: startSeconds,
+      maxSeconds: maxSeconds,
+    );
+    return info.ok;
+  }
+
+  /// Extracts 16 kHz mono PCM audio and also reports the input duration parsed
+  /// from the same FFmpeg run (no extra probe process) and the actual WAV
+  /// length that was produced.
+  Future<({bool ok, int? durationSec, double? extractedSec})>
+  _extractMonoWavInfo(
+    String inputPath,
+    String outWav, {
+    int? startSeconds,
+    int? maxSeconds,
+  }) async {
+    final limit = maxSeconds ?? _maxAudioSeconds;
     final session = await FFmpegKit.executeWithArguments([
       '-y',
+      if (startSeconds != null && startSeconds > 0) ...['-ss', '$startSeconds'],
       '-i',
       inputPath,
+      '-t',
+      '$limit',
       '-vn',
       '-ac',
       '1',
@@ -894,7 +1205,20 @@ class AiMediaService {
       outWav,
     ]);
     final rc = await session.getReturnCode();
-    return ReturnCode.isSuccess(rc) && await File(outWav).exists();
+    final ok = ReturnCode.isSuccess(rc) && await File(outWav).exists();
+    if (!ok) return (ok: false, durationSec: null, extractedSec: null);
+    int? durationSec;
+    try {
+      final logs = await session.getAllLogsAsString() ?? '';
+      durationSec = _parseDurationSeconds(logs);
+    } catch (_) {
+      durationSec = null;
+    }
+    return (
+      ok: true,
+      durationSec: durationSec,
+      extractedSec: _wavDurationSeconds(outWav),
+    );
   }
 
   Future<bool> _encodeWavToM4a(String inWav, String outM4a) async {

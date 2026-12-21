@@ -137,12 +137,18 @@ Output:
     String userPrompt,
   ) async {
     final cleanBase = cfg.effectiveBaseUrl.replaceAll(RegExp(r'/+$'), '');
+    if (!cleanBase.toLowerCase().startsWith('https://')) {
+      throw const FormatException('AI provider base URL must use HTTPS.');
+    }
     final model = cfg.effectiveModel;
 
     if (cfg.provider == AiProviderType.gemini) {
-      final url = '$cleanBase/models/$model:generateContent?key=$apiKey';
+      final url = '$cleanBase/models/$model:generateContent';
       final resp = await _dio.post(
         url,
+        options: Options(
+          headers: {'x-goog-api-key': apiKey},
+        ),
         data: {
           'systemInstruction': {
             'parts': [

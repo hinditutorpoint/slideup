@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/media_file.dart';
 import 'media_metadata_service.dart';
+import 'media_work_scheduler.dart';
 import 'thumbnail_service.dart';
 
 class FileScannerService {
@@ -492,9 +493,13 @@ class FileScannerService {
 
   Future<String?> _generateVideoThumbnail(String videoPath) async {
     try {
-      final thumbnailPath = await ThumbnailService.instance
-          .generateVideoThumbnail(videoPath);
-      return thumbnailPath;
+      return await MediaWorkScheduler.instance.schedule<String?>(
+        id: 'thumbnail:$videoPath',
+        priority: MediaWorkPriority.thumbnail,
+        videoPath: videoPath,
+        task: (token) =>
+            ThumbnailService.instance.generateVideoThumbnail(videoPath),
+      );
     } catch (e) {
       debugPrint('Error generating thumbnail: $e');
       return null;

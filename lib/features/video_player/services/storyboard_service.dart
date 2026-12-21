@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -10,7 +9,9 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../../services/media_work_scheduler.dart';
 import '../../../services/protected_cache_service.dart';
+import 'playback_activity.dart';
 
 enum StoryboardStatus { idle, running, done, error }
 
@@ -45,8 +46,9 @@ class _StoryboardJob {
 /// mirroring the desktop Tauri implementation (`useStoryboardTask` / `metadata::video`).
 ///
 /// A single serialized worker ensures only one FFmpeg storyboard job runs at a
-/// time so playback stays smooth. Frames are persisted in app-private support
-/// storage and loaded into an in-memory map for zero-latency scrubbing.
+/// time so playback stays smooth. Frames are persisted in app-specific
+/// external storage (falling back to app-private support storage) as encrypted
+/// `.hlv` files and loaded into an in-memory map for zero-latency scrubbing.
 class StoryboardService {
   StoryboardService._();
   static final StoryboardService instance = StoryboardService._();
@@ -58,8 +60,12 @@ class StoryboardService {
 
   final Map<String, List<Uint8List?>> _frameCache = {};
   final Map<String, ValueNotifier<StoryboardTaskState>> _stateNotifiers = {};
-  final Queue<_StoryboardJob> _queue = Queue<_StoryboardJob>();
-  bool _workerRunning = false;
+  _StoryboardJob? _activeJob;
+  Timer? _pauseDebounce;
+  String? _pauseRequestKey;
+  bool _started = false;
+  Directory? _rootDir;
+  Future<Directory>? _rootFuture;
 
   ValueNotifier<StoryboardTaskState> stateFor(String videoPath) {
     final key = _cacheKey(videoPath);
@@ -92,9 +98,87 @@ class StoryboardService {
   String _cacheKey(String videoPath) =>
       sha256.convert(utf8.encode(videoPath)).toString();
 
+  Future<Directory> _storyboardRoot() {
+    final existing = _rootDir;
+    if (existing != null) return Future.value(existing);
+    return _rootFuture ??= _initStoryboardRoot();
+  }
+
+  Future<Directory> _initStoryboardRoot() async {
+    try {
+      final extDir = await getExternalStorageDirectory();
+      final supportDir = await getApplicationSupportDirectory();
+      final legacyDir = Directory(p.join(supportDir.path, 'storyboards'));
+
+      final root = extDir != null
+          ? Directory(p.join(extDir.path, 'storyboards'))
+          : legacyDir;
+      if (!await root.exists()) {
+        await root.create(recursive: true);
+      }
+
+      if (root.path != legacyDir.path) {
+        await _migrateLegacyStoryboards(legacyDir, root);
+      }
+
+      _rootDir = root;
+      return root;
+    } catch (e) {
+      _rootFuture = null;
+      rethrow;
+    }
+  }
+
+  /// Copies previously cached `.hlv` storyboard folders from app-private
+  /// support storage to app-specific external storage so they are reused
+  /// instead of being generated again.
+  Future<void> _migrateLegacyStoryboards(
+    Directory legacyDir,
+    Directory root,
+  ) async {
+    try {
+      if (!await legacyDir.exists()) return;
+
+      await for (final entity in legacyDir.list(followLinks: false)) {
+        final name = p.basename(entity.path);
+        final targetDir = Directory(p.join(root.path, name));
+        if (entity is! Directory) continue;
+
+        try {
+          if (!await targetDir.exists()) {
+            await targetDir.create(recursive: true);
+          }
+          await for (final child in entity.list(followLinks: false)) {
+            if (child is! File) continue;
+            final dest = File(p.join(targetDir.path, p.basename(child.path)));
+            if (!await dest.exists()) {
+              await child.copy(dest.path);
+            }
+            if (await dest.exists()) {
+              await child.delete();
+            }
+          }
+          if (await entity.list().isEmpty) {
+            await entity.delete();
+          }
+        } catch (e) {
+          debugPrint('⚠️ Storyboard migration skipped for ${entity.path}: $e');
+        }
+      }
+
+      try {
+        if (await legacyDir.list().isEmpty) {
+          await legacyDir.delete();
+        }
+      } catch (_) {}
+    } catch (e) {
+      debugPrint('⚠️ Error migrating storyboards to external storage: $e');
+    }
+  }
+
   Future<Directory> _storyboardDir(String videoPath) async {
-    final support = await getApplicationSupportDirectory();
-    return Directory(p.join(support.path, 'storyboards', _cacheKey(videoPath)));
+    final root = await _storyboardRoot();
+    return Directory(p.join(root.path, _cacheKey(videoPath)));
   }
 
   /// Returns true if all 12 encrypted `.hlv` cached frames exist.
@@ -104,7 +188,9 @@ class StoryboardService {
     final dir = await _storyboardDir(videoPath);
     if (!await dir.exists()) return false;
     for (int i = 0; i < frameCount; i++) {
-      final f = File(p.join(dir.path, 'frame_${i.toString().padLeft(2, '0')}.hlv'));
+      final f = File(
+        p.join(dir.path, 'frame_${i.toString().padLeft(2, '0')}.hlv'),
+      );
       if (!await f.exists()) return false;
     }
     return true;
@@ -187,7 +273,9 @@ class StoryboardService {
     required String videoPath,
     required Duration duration,
   }) async {
-    if (!isSupportedLocalPath(videoPath) || duration.inMilliseconds <= 0) return;
+    if (!isSupportedLocalPath(videoPath) || duration.inMilliseconds <= 0) {
+      return;
+    }
 
     final loaded = await loadFromDisk(videoPath);
     if (loaded) return;
@@ -196,6 +284,68 @@ class StoryboardService {
     if (current.isRunning || current.isReady) return;
 
     await generate(videoPath: videoPath, duration: duration);
+  }
+
+  static const String _schedulerPrefix = 'storyboard:';
+
+  /// Subscribes to playback activity once. Storyboard generation is paused
+  /// while video plays and starts three seconds after a real pause.
+  void ensureStarted() {
+    if (_started) return;
+    _started = true;
+    PlaybackActivityBus.instance.activity.addListener(_onPlaybackActivity);
+    _onPlaybackActivity();
+  }
+
+  void _onPlaybackActivity() {
+    final activity = PlaybackActivityBus.instance.activity.value;
+    MediaWorkScheduler.instance.setPlaybackState(
+      isPlaying: activity.isPlaying,
+      videoPath: activity.videoPath,
+    );
+
+    if (activity.isPlaying) {
+      _pauseDebounce?.cancel();
+      _pauseDebounce = null;
+      return;
+    }
+    if (!isSupportedLocalPath(activity.videoPath) ||
+        activity.duration.inMilliseconds <= 0) {
+      return;
+    }
+    final requestKey =
+        '${activity.videoPath}|${activity.duration.inMilliseconds}';
+    if (_pauseRequestKey == requestKey) return;
+    _pauseRequestKey = requestKey;
+    _pauseDebounce?.cancel();
+    _pauseDebounce = Timer(const Duration(seconds: 3), () {
+      final current = PlaybackActivityBus.instance.activity.value;
+      if (current.isPlaying ||
+          current.videoPath != activity.videoPath ||
+          current.duration.inMilliseconds <= 0) {
+        return;
+      }
+      unawaited(
+        ensureStoryboard(
+          videoPath: current.videoPath,
+          duration: current.duration,
+        ),
+      );
+    });
+  }
+
+  /// Cancels queued storyboard jobs and asks the running one to stop before
+  /// its next frame. Called when playback resumes or a seek-bar drag ends.
+  void cancelPending() {
+    MediaWorkScheduler.instance.cancelByPrefix(_schedulerPrefix);
+    final active = _activeJob;
+    if (active != null) {
+      stateFor(active.videoPath).value = const StoryboardTaskState(
+        done: 0,
+        total: frameCount,
+        status: StoryboardStatus.idle,
+      );
+    }
   }
 
   /// Queues serialized storyboard frame generation for a local video.
@@ -207,11 +357,11 @@ class StoryboardService {
       return Future.value(false);
     }
     final key = _cacheKey(videoPath);
-    if (_frameCache.containsKey(key)) return Future.value(true);
-
-    // Avoid duplicate queued jobs for the same video.
-    for (final job in _queue) {
-      if (_cacheKey(job.videoPath) == key) return job.completer.future;
+    final cachedFrames = _frameCache[key];
+    if (cachedFrames != null &&
+        cachedFrames.isNotEmpty &&
+        cachedFrames.every((frame) => frame != null)) {
+      return Future.value(true);
     }
 
     final notifier = stateFor(videoPath);
@@ -219,47 +369,54 @@ class StoryboardService {
       return Future.value(false);
     }
 
-    final completer = Completer<bool>();
+    final job = _StoryboardJob(
+      videoPath: videoPath,
+      duration: duration,
+      completer: Completer<bool>(),
+    );
+    _activeJob = job;
     notifier.value = const StoryboardTaskState(
       done: 0,
       total: frameCount,
       status: StoryboardStatus.running,
     );
-    _queue.add(_StoryboardJob(
+
+    final scheduled = MediaWorkScheduler.instance.schedule<bool>(
+      id: '$_schedulerPrefix$key',
+      priority: MediaWorkPriority.storyboard,
       videoPath: videoPath,
-      duration: duration,
-      completer: completer,
-    ));
-    _pumpQueue();
-    return completer.future;
+      task: (token) => _runJob(job, token),
+    );
+    unawaited(
+      scheduled
+          .then((ok) {
+            final success = ok ?? false;
+            if (!success && notifier.value.isRunning) {
+              notifier.value = const StoryboardTaskState(
+                done: 0,
+                total: frameCount,
+                status: StoryboardStatus.idle,
+              );
+            }
+            if (!job.completer.isCompleted) job.completer.complete(success);
+          })
+          .catchError((Object e) {
+            debugPrint('⚠️ Storyboard job failed: $e');
+            notifier.value = const StoryboardTaskState(
+              done: 0,
+              total: frameCount,
+              status: StoryboardStatus.error,
+            );
+            if (!job.completer.isCompleted) job.completer.complete(false);
+          })
+          .whenComplete(() {
+            if (identical(_activeJob, job)) _activeJob = null;
+          }),
+    );
+    return job.completer.future;
   }
 
-  void _pumpQueue() {
-    if (_workerRunning || _queue.isEmpty) return;
-    _workerRunning = true;
-    final job = _queue.removeFirst();
-
-    _runJob(job).then((ok) {
-      if (!job.completer.isCompleted) {
-        job.completer.complete(ok);
-      }
-    }).catchError((Object e) {
-      debugPrint('⚠️ Storyboard job failed: $e');
-      stateFor(job.videoPath).value = const StoryboardTaskState(
-        done: 0,
-        total: frameCount,
-        status: StoryboardStatus.error,
-      );
-      if (!job.completer.isCompleted) {
-        job.completer.complete(false);
-      }
-    }).whenComplete(() {
-      _workerRunning = false;
-      _pumpQueue();
-    });
-  }
-
-  Future<bool> _runJob(_StoryboardJob job) async {
+  Future<bool> _runJob(_StoryboardJob job, MediaWorkToken token) async {
     final key = _cacheKey(job.videoPath);
     final dir = await _storyboardDir(job.videoPath);
     final notifier = stateFor(job.videoPath);
@@ -271,7 +428,10 @@ class StoryboardService {
 
     final tempDir = await getTemporaryDirectory();
     final stagingDir = Directory(
-      p.join(tempDir.path, 'slideup_storyboard_${DateTime.now().microsecondsSinceEpoch}'),
+      p.join(
+        tempDir.path,
+        'slideup_storyboard_${DateTime.now().microsecondsSinceEpoch}',
+      ),
     );
     await stagingDir.create(recursive: true);
 
@@ -281,10 +441,20 @@ class StoryboardService {
 
     try {
       for (int i = 0; i < frameCount; i++) {
+        if (token.isCancelled) {
+          // Playback resumed (or another job superseded this one).
+          notifier.value = const StoryboardTaskState(
+            done: 0,
+            total: frameCount,
+            status: StoryboardStatus.idle,
+          );
+          return false;
+        }
         // Sample midpoints of each slice (matching desktop storyboard spacing).
-        final posMs = ((i + 0.5) / frameCount * durationMs)
-            .round()
-            .clamp(0, durationMs);
+        final posMs = ((i + 0.5) / frameCount * durationMs).round().clamp(
+          0,
+          durationMs,
+        );
         final ts = _formatDurationForFFmpeg(Duration(milliseconds: posMs));
         final stagedJpg = File(
           p.join(stagingDir.path, 'frame_${i.toString().padLeft(2, '0')}.jpg'),
@@ -337,6 +507,8 @@ class StoryboardService {
       }
     }
 
+    if (token.isCancelled) return false;
+
     if (done > 0) {
       _putInMemoryCache(key, frames);
       notifier.value = StoryboardTaskState(
@@ -366,9 +538,10 @@ class StoryboardService {
     final frames = _frameCache[key];
     if (frames == null || frames.isEmpty) return null;
 
-    final idx = ((position.inMilliseconds / duration.inMilliseconds) * frameCount)
-        .floor()
-        .clamp(0, frames.length - 1);
+    final idx =
+        ((position.inMilliseconds / duration.inMilliseconds) * frameCount)
+            .floor()
+            .clamp(0, frames.length - 1);
 
     // Fallback to nearest available frame while storyboard is partially generated.
     if (frames[idx] != null) return frames[idx];
@@ -395,7 +568,8 @@ class StoryboardService {
   }
 
   void _putInMemoryCache(String key, List<Uint8List?> frames) {
-    if (!_frameCache.containsKey(key) && _frameCache.length >= _maxMemoryVideos) {
+    if (!_frameCache.containsKey(key) &&
+        _frameCache.length >= _maxMemoryVideos) {
       _frameCache.remove(_frameCache.keys.first);
     }
     _frameCache[key] = frames;

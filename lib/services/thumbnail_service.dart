@@ -16,31 +16,75 @@ class ThumbnailService {
   static final ThumbnailService instance = ThumbnailService._();
   ThumbnailService._();
 
-  late Directory _thumbnailDir;
-  late Directory _protectedDir;
-  late Directory _renderCacheDir;
+  Directory? _thumbnailDirOrNull;
+  Directory? _protectedDirOrNull;
+  Directory? _legacyProtectedDirOrNull;
+  Directory? _renderCacheDirOrNull;
+
+  Directory get _thumbnailDir => _thumbnailDirOrNull!;
+  Directory get _protectedDir => _protectedDirOrNull!;
+  Directory get _legacyProtectedDir => _legacyProtectedDirOrNull!;
+  Directory get _renderCacheDir => _renderCacheDirOrNull!;
   bool _isInitialized = false;
+  Future<void>? _initializeFuture;
   Future<int>? _migrationFuture;
 
   // Cache for thumbnails to avoid regenerating
   final Map<String, String> _thumbnailCache = {};
 
-  Future<void> initialize() async {
-    if (_isInitialized) return;
+  Future<void> initialize() {
+    if (_isInitialized &&
+        _thumbnailDirOrNull != null &&
+        _protectedDirOrNull != null &&
+        _legacyProtectedDirOrNull != null &&
+        _renderCacheDirOrNull != null) {
+      return Future.value();
+    }
+    if (_isInitialized) {
+      // Recovery after hot reload when newly added fields are uninitialized.
+      _isInitialized = false;
+      _initializeFuture = null;
+    }
+    return _initializeFuture ??= _initializeInternal();
+  }
 
+  Future<void> _initializeInternal() async {
+    try {
+      await _initializeImpl();
+    } finally {
+      if (!_isInitialized) {
+        _initializeFuture = null;
+      }
+    }
+  }
+
+  Future<void> _initializeImpl() async {
     final extDir = await getExternalStorageDirectory();
-    _thumbnailDir = Directory(
+    final supportDir = await getApplicationSupportDirectory();
+
+    _thumbnailDirOrNull = Directory(
       extDir != null
           ? path.join(extDir.path, 'thumbnails')
-          : path.join((await getApplicationSupportDirectory()).path, 'thumbnails_legacy'),
+          : path.join(supportDir.path, 'thumbnails_legacy'),
     );
 
-    final supportDir = await getApplicationSupportDirectory();
-    _protectedDir = Directory(
+    // Previous builds stored encrypted thumbnails in app-private support
+    // storage. Keep this path around so existing .hlv files can be moved to
+    // external storage instead of being regenerated.
+    _legacyProtectedDirOrNull = Directory(
       path.join(supportDir.path, 'protected_cache', 'thumbnails'),
     );
+
+    // Store encrypted thumbnails in app-specific external storage so they
+    // survive cache cleanup and are reused across app launches.
+    _protectedDirOrNull = Directory(
+      extDir != null
+          ? path.join(extDir.path, 'protected_cache', 'thumbnails')
+          : _legacyProtectedDir.path,
+    );
+
     final tempDir = await getTemporaryDirectory();
-    _renderCacheDir = Directory(path.join(tempDir.path, 'hlv_render'));
+    _renderCacheDirOrNull = Directory(path.join(tempDir.path, 'hlv_render'));
 
     if (!await _thumbnailDir.exists()) {
       await _thumbnailDir.create(recursive: true);
@@ -59,16 +103,95 @@ class ThumbnailService {
       } catch (_) {}
     }
 
+    await _migrateProtectedCacheToExternalStorage();
+
     _isInitialized = true;
-    debugPrint('📸 Protected thumbnail cache initialized: ${_protectedDir.path}');
+    debugPrint(
+      '📸 Protected thumbnail cache initialized: ${_protectedDir.path}',
+    );
 
     // Automatically detect and convert existing legacy plaintext thumbnails to .hlv.
     _migrationFuture ??= migrateLegacyThumbnailsToHlv();
   }
 
-  String _hashKey(String filePath) => md5.convert(utf8.encode(filePath)).toString();
+  /// Moves encrypted `.hlv` thumbnails from the old app-private support
+  /// directory into app-specific external storage. Existing files are copied,
+  /// never re-encoded, so cached thumbnails are not generated again.
+  Future<void> _migrateProtectedCacheToExternalStorage() async {
+    if (_protectedDir.path == _legacyProtectedDir.path) return;
 
-  File _hlvFileForKey(String key) => File(path.join(_protectedDir.path, '$key.hlv'));
+    try {
+      if (!await _legacyProtectedDir.exists()) return;
+      if (!await _protectedDir.exists()) {
+        await _protectedDir.create(recursive: true);
+      }
+
+      int migrated = 0;
+      await for (final entity in _legacyProtectedDir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        if (!entity.path.toLowerCase().endsWith('.hlv')) continue;
+
+        final target = File(
+          path.join(_protectedDir.path, path.basename(entity.path)),
+        );
+        try {
+          if (!await target.exists()) {
+            await entity.copy(target.path);
+          }
+          if (await target.exists()) {
+            await entity.delete();
+            migrated++;
+          }
+        } catch (e) {
+          debugPrint('⚠️ .hlv migration skipped for ${entity.path}: $e');
+        }
+      }
+
+      // Remove the old directory only when it is completely empty.
+      try {
+        if (await _legacyProtectedDir.list().isEmpty) {
+          await _legacyProtectedDir.delete();
+        }
+      } catch (_) {}
+
+      if (migrated > 0) {
+        debugPrint('📦 Migrated $migrated .hlv thumbnails to external storage');
+      }
+    } catch (e) {
+      debugPrint('⚠️ Error migrating .hlv thumbnails to external storage: $e');
+    }
+  }
+
+  String _hashKey(String filePath) =>
+      md5.convert(utf8.encode(filePath)).toString();
+
+  File _hlvFileForKey(String key) =>
+      File(path.join(_protectedDir.path, '$key.hlv'));
+
+  File _legacyHlvFileForKey(String key) =>
+      File(path.join(_legacyProtectedDir.path, '$key.hlv'));
+
+  /// Returns the existing `.hlv` file for [key], moving a copy from the old
+  /// app-private location to external storage when needed.
+  Future<File?> _existingHlvFile(String key) async {
+    final current = _hlvFileForKey(key);
+    if (await current.exists()) return current;
+
+    final legacy = _legacyHlvFileForKey(key);
+    if (legacy.path == current.path || !await legacy.exists()) return null;
+
+    try {
+      await current.parent.create(recursive: true);
+      await legacy.copy(current.path);
+      try {
+        await legacy.delete();
+      } catch (_) {}
+      return current;
+    } catch (e) {
+      debugPrint('⚠️ Could not migrate .hlv $key to external storage: $e');
+      return await legacy.exists() ? legacy : null;
+    }
+  }
 
   /// Scans the legacy plaintext `thumbnails/` directory, encrypts each
   /// `.jpg`/`.jpeg`/`.png` file into `.hlv` inside app-private storage, and
@@ -101,7 +224,9 @@ class ThumbnailService {
             migrated++;
           }
         } catch (e) {
-          debugPrint('⚠️ Legacy thumbnail migration skipped for ${entity.path}: $e');
+          debugPrint(
+            '⚠️ Legacy thumbnail migration skipped for ${entity.path}: $e',
+          );
         }
       }
       if (migrated > 0) {
@@ -144,7 +269,7 @@ class ThumbnailService {
 
   Future<Uint8List?> _readOrMigrateProtectedBytes(String filePath) async {
     final key = _hashKey(filePath);
-    final hlvFile = _hlvFileForKey(key);
+    final hlvFile = await _existingHlvFile(key) ?? _hlvFileForKey(key);
 
     // 1. Prefer existing encrypted .hlv container.
     final decrypted = await ProtectedCacheService.instance.readFile(
@@ -259,7 +384,9 @@ class ThumbnailService {
           final renderPath = await _materializeRenderFile(key, bytes);
           if (renderPath != null) {
             _thumbnailCache[videoPath] = renderPath;
-            debugPrint('✅ Encrypted video thumbnail (.hlv) generated for: $videoPath');
+            debugPrint(
+              '✅ Encrypted video thumbnail (.hlv) generated for: $videoPath',
+            );
             return renderPath;
           }
         }
@@ -391,12 +518,14 @@ class ThumbnailService {
     try {
       final timeStr = _formatDuration(time);
       final key = _hashKey('${videoPath}_$timeStr');
-      final hlvFile = _hlvFileForKey(key);
-      if (await hlvFile.exists()) {
-        return hlvFile.path;
+      final existingHlv = await _existingHlvFile(key);
+      if (existingHlv != null) {
+        return existingHlv.path;
       }
 
-      debugPrint('🎬 Generating encrypted thumbnail (.hlv) at $timeStr for: $videoPath');
+      debugPrint(
+        '🎬 Generating encrypted thumbnail (.hlv) at $timeStr for: $videoPath',
+      );
 
       if (!await _renderCacheDir.exists()) {
         await _renderCacheDir.create(recursive: true);
@@ -425,11 +554,7 @@ class ThumbnailService {
           await stagedFile.delete();
         } catch (_) {}
         if (bytes.isNotEmpty) {
-          final hlvPath = await _saveAndRenderProtected(
-            key,
-            bytes,
-            ext: 'jpg',
-          );
+          final hlvPath = await _saveAndRenderProtected(key, bytes, ext: 'jpg');
           if (hlvPath != null) {
             debugPrint('✅ Encrypted thumbnail (.hlv) at $timeStr generated');
             return hlvPath;
@@ -709,12 +834,17 @@ class ThumbnailService {
       // Check encrypted .hlv cache (or auto-migrate legacy plaintext thumbnail)
       final existingBytes = await _readOrMigrateProtectedBytes(pdfPath);
       if (existingBytes != null) {
-        final ext = existingBytes.length >= 2 &&
+        final ext =
+            existingBytes.length >= 2 &&
                 existingBytes[0] == 0xFF &&
                 existingBytes[1] == 0xD8
             ? 'jpg'
             : 'png';
-        final renderPath = await _materializeRenderFile(key, existingBytes, ext: ext);
+        final renderPath = await _materializeRenderFile(
+          key,
+          existingBytes,
+          ext: ext,
+        );
         if (renderPath != null) {
           _thumbnailCache[pdfPath] = renderPath;
           return renderPath;
@@ -739,7 +869,9 @@ class ThumbnailService {
         );
         if (renderPath != null) {
           _thumbnailCache[pdfPath] = renderPath;
-          debugPrint('✅ Native encrypted PDF thumbnail (.hlv) generated for: $pdfPath');
+          debugPrint(
+            '✅ Native encrypted PDF thumbnail (.hlv) generated for: $pdfPath',
+          );
           return renderPath;
         }
       }
@@ -886,7 +1018,9 @@ class ThumbnailService {
           ext: format,
         );
         if (renderPath != null) {
-          debugPrint('✅ Encrypted custom PDF thumbnail (.hlv) generated for: $pdfPath');
+          debugPrint(
+            '✅ Encrypted custom PDF thumbnail (.hlv) generated for: $pdfPath',
+          );
           return renderPath;
         }
       }
@@ -1084,7 +1218,9 @@ class ThumbnailService {
           ext: 'png',
         );
         if (renderPath != null) {
-          debugPrint('✅ Encrypted protected PDF thumbnail (.hlv) generated for: $pdfPath');
+          debugPrint(
+            '✅ Encrypted protected PDF thumbnail (.hlv) generated for: $pdfPath',
+          );
           return renderPath;
         }
       }
@@ -1118,13 +1254,15 @@ class ThumbnailService {
       }
 
       // Check encrypted .hlv cache
-      final hlvFile = _hlvFileForKey(key);
-      if (await hlvFile.exists()) {
-        _thumbnailCache[imagePath] = hlvFile.path;
-        return hlvFile.path;
+      final existingHlv = await _existingHlvFile(key);
+      if (existingHlv != null) {
+        _thumbnailCache[imagePath] = existingHlv.path;
+        return existingHlv.path;
       }
 
-      debugPrint('🖼️ Generating encrypted image thumbnail (.hlv) for: $imagePath');
+      debugPrint(
+        '🖼️ Generating encrypted image thumbnail (.hlv) for: $imagePath',
+      );
 
       if (!await _renderCacheDir.exists()) {
         await _renderCacheDir.create(recursive: true);
@@ -1151,11 +1289,7 @@ class ThumbnailService {
           await stagedFile.delete();
         } catch (_) {}
         if (bytes.isNotEmpty) {
-          final hlvPath = await _saveAndRenderProtected(
-            key,
-            bytes,
-            ext: 'jpg',
-          );
+          final hlvPath = await _saveAndRenderProtected(key, bytes, ext: 'jpg');
           if (hlvPath != null) {
             _thumbnailCache[imagePath] = hlvPath;
             debugPrint('✅ Encrypted image thumbnail (.hlv) generated');
@@ -1231,13 +1365,25 @@ class ThumbnailService {
     await initialize();
 
     try {
-      for (final dir in [_protectedDir, _renderCacheDir, _thumbnailDir]) {
-        if (await dir.exists()) {
-          await dir.delete(recursive: true);
+      final seen = <String>{};
+      for (final dir in [
+        _protectedDir,
+        _legacyProtectedDir,
+        _renderCacheDir,
+        _thumbnailDir,
+      ]) {
+        if (!seen.add(dir.path)) continue;
+        try {
+          if (await dir.exists()) {
+            await dir.delete(recursive: true);
+          }
+        } catch (e) {
+          debugPrint('⚠️ Could not delete cache dir ${dir.path}: $e');
         }
       }
       await _protectedDir.create(recursive: true);
       await _renderCacheDir.create(recursive: true);
+      await _thumbnailDir.create(recursive: true);
       _thumbnailCache.clear();
       HlvImage.clearMemoryCache();
       debugPrint('🧹 Thumbnail cache cleared');
@@ -1246,13 +1392,22 @@ class ThumbnailService {
     }
   }
 
+  List<Directory> _storedCacheDirs() {
+    final seen = <String>{};
+    final dirs = <Directory>[];
+    for (final dir in [_protectedDir, _legacyProtectedDir, _thumbnailDir]) {
+      if (seen.add(dir.path)) dirs.add(dir);
+    }
+    return dirs;
+  }
+
   /// Get cache size (encrypted .hlv storage)
   Future<int> getCacheSize() async {
     await initialize();
 
     int totalSize = 0;
     try {
-      for (final dir in [_protectedDir, _thumbnailDir]) {
+      for (final dir in _storedCacheDirs()) {
         if (await dir.exists()) {
           await for (final entity in dir.list(recursive: true)) {
             if (entity is File) {
@@ -1276,7 +1431,7 @@ class ThumbnailService {
     int totalSize = 0;
 
     try {
-      for (final dir in [_protectedDir, _thumbnailDir]) {
+      for (final dir in _storedCacheDirs()) {
         if (await dir.exists()) {
           await for (final entity in dir.list(recursive: true)) {
             if (entity is File) {

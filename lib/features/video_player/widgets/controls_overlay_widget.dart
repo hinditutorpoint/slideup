@@ -76,69 +76,66 @@ class _ControlsOverlayWidgetState extends ConsumerState<ControlsOverlayWidget> {
         fit: StackFit.expand,
         children: [
           // Scene capture indicator — stays visible even when controls hide
-          _SceneCaptureOverlay(
-            playerState: playerState,
-            capture: _capture,
-          ),
+          _SceneCaptureOverlay(playerState: playerState, capture: _capture),
           AnimatedOpacity(
             opacity: playerState.showControls ? 1.0 : 0.0,
             duration: const Duration(milliseconds: 200),
             child: IgnorePointer(
               ignoring: !playerState.showControls,
               child: Stack(
-            fit: StackFit.expand,
-            children: [
-              // Non-interactive gradient background so gestures (double-tap
-              // seek, drags) pass through to the gesture detector below.
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: const DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Colors.black54,
-                          Colors.transparent,
-                          Colors.transparent,
-                          Colors.black54,
-                        ],
-                        stops: [0.0, 0.2, 0.8, 1.0],
+                fit: StackFit.expand,
+                children: [
+                  // Non-interactive gradient background so gestures (double-tap
+                  // seek, drags) pass through to the gesture detector below.
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: const DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Colors.black54,
+                              Colors.transparent,
+                              Colors.transparent,
+                              Colors.black54,
+                            ],
+                            stops: [0.0, 0.2, 0.8, 1.0],
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
+                  SafeArea(
+                    child: Column(
+                      children: [
+                        _TopBar(
+                          title: currentTitle,
+                          playlist: widget.playlist,
+                          onBack: widget.onBack,
+                          showPiPButton: widget.showPiPButton,
+                          onInteraction: _keepControlsVisible,
+                        ),
+                        const Spacer(),
+                        _CenterPlayButton(
+                          playerState: playerState,
+                          hasPlaylist: widget.playlist.hasMultiple,
+                          onInteraction: _keepControlsVisible,
+                        ),
+                        const Spacer(),
+                        _BottomBar(
+                          playlist: widget.playlist,
+                          playerState: playerState,
+                          onInteraction: _keepControlsVisible,
+                          capture: _capture,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              SafeArea(
-                child: Column(
-                  children: [
-                    _TopBar(
-                      title: currentTitle,
-                      playlist: widget.playlist,
-                      onBack: widget.onBack,
-                      showPiPButton: widget.showPiPButton,
-                      onInteraction: _keepControlsVisible,
-                    ),
-                    const Spacer(),
-                    _CenterPlayButton(
-                      playerState: playerState,
-                      hasPlaylist: widget.playlist.hasMultiple,
-                      onInteraction: _keepControlsVisible,
-                    ),
-                    const Spacer(),
-                    _BottomBar(
-                      playlist: widget.playlist,
-                      playerState: playerState,
-                      onInteraction: _keepControlsVisible,
-                      capture: _capture,
-                    ),
-                  ],
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
-      ),
         ],
       );
     } catch (e) {
@@ -341,7 +338,8 @@ class _CenterPlayButton extends ConsumerWidget {
           ],
           _PlayPauseButton(
             icon: _getMainIcon(isCompleted),
-            showLoading: !isCompleted &&
+            showLoading:
+                !isCompleted &&
                 (playerState.isBuffering || playerState.isLoading),
             onTap: () {
               onInteraction();
@@ -598,76 +596,88 @@ class _BottomBar extends ConsumerWidget {
                                         VideoPlayerAiToolsSheet.enhanceNotifier,
                                     builder: (_, enhOn, __) =>
                                         ValueListenableBuilder<bool>(
-                                      valueListenable: VideoPlayerAiToolsSheet
-                                          .dialogueNotifier,
-                                      builder: (_, dlgOn, __) {
-                                        final anyActive = enhOn || dlgOn;
-                                        return Material(
-                                          color: anyActive
-                                              ? const Color(0xFF5B8CFF)
-                                                  .withValues(alpha: 0.28)
-                                              : Colors.white
-                                                  .withValues(alpha: 0.14),
-                                          borderRadius:
-                                              BorderRadius.circular(18),
-                                          child: InkWell(
-                                            borderRadius:
-                                                BorderRadius.circular(18),
-                                            onTap: () {
-                                              onInteraction();
-                                              HapticFeedback.selectionClick();
-                                              showVideoPlayerAiSheet(context);
-                                            },
-                                            child: Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                horizontal: 10,
-                                                vertical: 6,
-                                              ),
-                                              decoration: BoxDecoration(
+                                          valueListenable:
+                                              VideoPlayerAiToolsSheet
+                                                  .dialogueNotifier,
+                                          builder: (_, dlgOn, __) {
+                                            final anyActive = enhOn || dlgOn;
+                                            return Material(
+                                              color: anyActive
+                                                  ? const Color(
+                                                      0xFF5B8CFF,
+                                                    ).withValues(alpha: 0.28)
+                                                  : Colors.white.withValues(
+                                                      alpha: 0.14,
+                                                    ),
+                                              borderRadius:
+                                                  BorderRadius.circular(18),
+                                              child: InkWell(
                                                 borderRadius:
                                                     BorderRadius.circular(18),
-                                                border: Border.all(
-                                                  color: anyActive
-                                                      ? const Color(0xFF5B8CFF)
-                                                          .withValues(alpha: 0.7)
-                                                      : Colors.white24,
-                                                ),
-                                              ),
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Icon(
-                                                    Icons.auto_awesome_rounded,
-                                                    size: 14,
-                                                    color: anyActive
-                                                        ? const Color(0xFF8AB4FF)
-                                                        : Colors.white,
-                                                  ),
-                                                  const SizedBox(width: 4),
-                                                  const Text(
-                                                    'AI',
-                                                    style: TextStyle(
-                                                      color: Colors.white,
-                                                      fontSize: 11.5,
-                                                      fontWeight:
-                                                          FontWeight.w700,
+                                                onTap: () {
+                                                  onInteraction();
+                                                  HapticFeedback.selectionClick();
+                                                  showVideoPlayerAiSheet(
+                                                    context,
+                                                  );
+                                                },
+                                                child: Container(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 10,
+                                                        vertical: 6,
+                                                      ),
+                                                  decoration: BoxDecoration(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          18,
+                                                        ),
+                                                    border: Border.all(
+                                                      color: anyActive
+                                                          ? const Color(
+                                                              0xFF5B8CFF,
+                                                            ).withValues(
+                                                              alpha: 0.7,
+                                                            )
+                                                          : Colors.white24,
                                                     ),
                                                   ),
-                                                ],
+                                                  child: Row(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      Icon(
+                                                        Icons
+                                                            .auto_awesome_rounded,
+                                                        size: 14,
+                                                        color: anyActive
+                                                            ? const Color(
+                                                                0xFF8AB4FF,
+                                                              )
+                                                            : Colors.white,
+                                                      ),
+                                                      const SizedBox(width: 4),
+                                                      const Text(
+                                                        'AI',
+                                                        style: TextStyle(
+                                                          color: Colors.white,
+                                                          fontSize: 11.5,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
                                               ),
-                                            ),
-                                          ),
-                                        );
-                                      },
-                                    ),
+                                            );
+                                          },
+                                        ),
                                   ),
                                 ),
 
                                 // Screenshot
-                                _ScreenshotButton(
-                                  onInteraction: onInteraction,
-                                ),
+                                _ScreenshotButton(onInteraction: onInteraction),
 
                                 // Quick AI Enhance toggle (synced with AI sheet)
                                 ValueListenableBuilder<bool>(
@@ -682,7 +692,9 @@ class _BottomBar extends ConsumerWidget {
                                     onTap: () {
                                       onInteraction();
                                       HapticFeedback.selectionClick();
-                                      VideoPlayerAiToolsSheet.toggleEnhance(ref);
+                                      VideoPlayerAiToolsSheet.toggleEnhance(
+                                        ref,
+                                      );
                                     },
                                   ),
                                 ),
@@ -700,7 +712,9 @@ class _BottomBar extends ConsumerWidget {
                                     onTap: () {
                                       onInteraction();
                                       HapticFeedback.selectionClick();
-                                      VideoPlayerAiToolsSheet.toggleDialogue(ref);
+                                      VideoPlayerAiToolsSheet.toggleDialogue(
+                                        ref,
+                                      );
                                     },
                                   ),
                                 ),
@@ -712,9 +726,7 @@ class _BottomBar extends ConsumerWidget {
                                 ),
 
                                 // Loop
-                                _LoopButton(
-                                  onInteraction: onInteraction,
-                                ),
+                                _LoopButton(onInteraction: onInteraction),
 
                                 // Speed
                                 _SpeedButton(
@@ -927,7 +939,9 @@ class _ScreenshotButton extends ConsumerWidget {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('No download path set. Please set one in Settings.'),
+              content: Text(
+                'No download path set. Please set one in Settings.',
+              ),
               duration: Duration(seconds: 3),
             ),
           );
@@ -941,7 +955,8 @@ class _ScreenshotButton extends ConsumerWidget {
       }
 
       final now = DateTime.now();
-      final fileName = 'slideup_${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}.png';
+      final fileName =
+          'slideup_${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}.png';
       final file = File('${screenshotsDir.path}/$fileName');
       await file.writeAsBytes(imageBytes);
 
@@ -1037,8 +1052,9 @@ class _SceneCaptureButton extends StatelessWidget {
                           height: 20,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            valueColor:
-                                AlwaysStoppedAnimation<Color>(Colors.redAccent),
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              Colors.redAccent,
+                            ),
                           ),
                         )
                       : AnimatedSwitcher(
@@ -1169,7 +1185,8 @@ class _SceneCaptureOverlayState extends State<_SceneCaptureOverlay>
       // inside SceneCutService — no duplicate SaverGallery call here.
       widget.capture.setProgress(1);
       widget.capture.setPhase(_CapturePhase.done);
-      final isGalleryOnly = sceneSettings.saveDestination == SceneSaveDestination.galleryOnly;
+      final isGalleryOnly =
+          sceneSettings.saveDestination == SceneSaveDestination.galleryOnly;
       _showSnack(isGalleryOnly ? 'Clip saved to gallery' : 'Clip saved');
       await Future.delayed(_doneFlash);
       if (mounted && widget.capture.phase == _CapturePhase.done) {
@@ -1246,13 +1263,14 @@ class _SceneCaptureOverlayState extends State<_SceneCaptureOverlay>
                         alignment: Alignment.centerRight,
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 3),
+                            horizontal: 6,
+                            vertical: 3,
+                          ),
                           child: AnimatedSwitcher(
                             duration: const Duration(milliseconds: 180),
                             transitionBuilder: (child, anim) => FadeTransition(
                               opacity: anim,
-                              child:
-                                  ScaleTransition(scale: anim, child: child),
+                              child: ScaleTransition(scale: anim, child: child),
                             ),
                             child: _buildCluster(phase),
                           ),
@@ -1320,7 +1338,8 @@ class _SceneCaptureOverlayState extends State<_SceneCaptureOverlay>
                         ? widget.capture.progress
                         : null,
                     valueColor: const AlwaysStoppedAnimation<Color>(
-                        Colors.redAccent),
+                      Colors.redAccent,
+                    ),
                   ),
                 ),
               ),
@@ -2075,9 +2094,7 @@ class _ProgressBarState extends State<_ProgressBar> {
     }
     final overlay = Overlay.maybeOf(context);
     if (overlay == null) return;
-    _previewEntry = OverlayEntry(
-      builder: (ctx) => _buildPreviewOverlay(ctx),
-    );
+    _previewEntry = OverlayEntry(builder: (ctx) => _buildPreviewOverlay(ctx));
     overlay.insert(_previewEntry!);
   }
 
@@ -2098,10 +2115,12 @@ class _ProgressBarState extends State<_ProgressBar> {
 
     final box = this.context.findRenderObject() as RenderBox?;
     final sliderWidth = box?.size.width ?? 240.0;
-    const cardWidth = 168.0;
+    const cardWidth = 128.0;
     final rawOffsetX = fraction * sliderWidth - (cardWidth / 2);
-    final clampedOffsetX =
-        rawOffsetX.clamp(-8.0, (sliderWidth - cardWidth + 8.0).clamp(-8.0, double.infinity));
+    final clampedOffsetX = rawOffsetX.clamp(
+      -8.0,
+      (sliderWidth - cardWidth + 8.0).clamp(-8.0, double.infinity),
+    );
 
     return Positioned(
       width: cardWidth,
@@ -2126,10 +2145,10 @@ class _ProgressBarState extends State<_ProgressBar> {
                     : null;
 
                 return Container(
-                  padding: const EdgeInsets.all(4),
+                  padding: const EdgeInsets.all(3),
                   decoration: BoxDecoration(
                     color: Colors.black.withValues(alpha: 0.9),
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(6),
                     border: Border.all(color: Colors.white24, width: 1),
                     boxShadow: [
                       BoxShadow(
@@ -2146,8 +2165,8 @@ class _ProgressBarState extends State<_ProgressBar> {
                         ClipRRect(
                           borderRadius: BorderRadius.circular(5),
                           child: SizedBox(
-                            width: StoryboardService.thumbWidth.toDouble(),
-                            height: StoryboardService.thumbHeight.toDouble(),
+                            width: 120,
+                            height: 68,
                             child: frame != null
                                 ? Image.memory(
                                     frame,
@@ -2160,14 +2179,21 @@ class _ProgressBarState extends State<_ProgressBar> {
                                     child: Column(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        const SizedBox(
-                                          width: 18,
-                                          height: 18,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: Colors.white54,
+                                        if (taskState.isRunning)
+                                          const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: Colors.white54,
+                                            ),
+                                          )
+                                        else
+                                          const Icon(
+                                            Icons.image_not_supported_outlined,
+                                            color: Colors.white38,
+                                            size: 20,
                                           ),
-                                        ),
                                         if (taskState.isRunning) ...[
                                           const SizedBox(height: 6),
                                           Text(
@@ -2183,12 +2209,12 @@ class _ProgressBarState extends State<_ProgressBar> {
                                   ),
                           ),
                         ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 2),
                       Text(
                         _formatPos(targetPos),
                         style: const TextStyle(
                           color: Colors.white,
-                          fontSize: 12,
+                          fontSize: 10,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -2259,10 +2285,14 @@ class _ProgressBarState extends State<_ProgressBar> {
                     _dragging = true;
                     _dragValue = v;
                   });
-                  StoryboardService.instance.ensureStoryboard(
-                    videoPath: widget.playerState.currentUrl,
-                    duration: dur,
-                  );
+                  // Do not start 12 FFmpeg storyboard frames while a video is
+                  // playing; a cached storyboard is still used when available.
+                  if (!widget.playerState.isPlaying) {
+                    StoryboardService.instance.ensureStoryboard(
+                      videoPath: widget.playerState.currentUrl,
+                      duration: dur,
+                    );
+                  }
                   _showPreview();
                 },
                 onChanged: (v) {
@@ -2272,6 +2302,11 @@ class _ProgressBarState extends State<_ProgressBar> {
                 },
                 onChangeEnd: (v) {
                   _removePreview();
+                  // Stop background storyboard work started by this drag as
+                  // soon as the user releases the slider during playback.
+                  if (widget.playerState.isPlaying) {
+                    StoryboardService.instance.cancelPending();
+                  }
                   try {
                     widget.ref
                         .read(videoPlayerProvider.notifier)

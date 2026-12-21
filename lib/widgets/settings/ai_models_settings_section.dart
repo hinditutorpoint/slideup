@@ -29,17 +29,25 @@ class _AiModelsSettingsSectionState extends State<AiModelsSettingsSection> {
   }
 
   Future<void> _init() async {
-    await _manager.refreshAll(force: true);
-    final total = await _manager.getTotalDownloadedBytes();
-    if (mounted) setState(() => _totalBytes = total);
+    try {
+      await _manager.refreshAll(force: true);
+      final total = await _manager.getTotalDownloadedBytes();
+      if (mounted) setState(() => _totalBytes = total);
+    } catch (e) {
+      debugPrint('AI models settings init failed: $e');
+    }
   }
 
   Future<void> _onChanged() async {
     if (!mounted) return;
     setState(() {});
-    final total = await _manager.getTotalDownloadedBytes();
-    if (mounted && total != _totalBytes) {
-      setState(() => _totalBytes = total);
+    try {
+      final total = await _manager.getTotalDownloadedBytes();
+      if (mounted && total != _totalBytes) {
+        setState(() => _totalBytes = total);
+      }
+    } catch (e) {
+      debugPrint('AI models storage total failed: $e');
     }
   }
 
@@ -162,9 +170,7 @@ class _AiModelsSettingsSectionState extends State<AiModelsSettingsSection> {
       elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: theme.dividerColor.withValues(alpha: 0.25),
-        ),
+        side: BorderSide(color: theme.dividerColor.withValues(alpha: 0.25)),
       ),
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -246,33 +252,39 @@ class _AiModelsSettingsSectionState extends State<AiModelsSettingsSection> {
               ],
             ),
             const SizedBox(height: 10),
-            if (st.isDownloading) ...[
+            if (st.isDownloading || st.isExtracting) ...[
               Row(
                 children: [
                   Expanded(
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(4),
                       child: LinearProgressIndicator(
-                        value: st.progress > 0 ? st.progress : null,
+                        value: st.isExtracting
+                            ? null
+                            : (st.progress > 0 ? st.progress : null),
                         minHeight: 6,
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    '${(st.progress * 100).round()}%',
+                    st.isExtracting
+                        ? 'Extracting'
+                        : '${(st.progress * 100).round()}%',
                     style: const TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    icon: const Icon(Icons.close_rounded, size: 18),
-                    tooltip: 'Cancel',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => _manager.cancel(spec.id),
-                  ),
+                  if (!st.isExtracting) ...[
+                    const SizedBox(width: 4),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                      tooltip: 'Cancel',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _manager.cancel(spec.id),
+                    ),
+                  ],
                 ],
               ),
             ] else ...[
@@ -296,7 +308,10 @@ class _AiModelsSettingsSectionState extends State<AiModelsSettingsSection> {
                     OutlinedButton.icon(
                       onPressed: () => _confirmDelete(spec),
                       icon: const Icon(Icons.delete_outline_rounded, size: 16),
-                      label: const Text('Delete', style: TextStyle(fontSize: 12)),
+                      label: const Text(
+                        'Delete',
+                        style: TextStyle(fontSize: 12),
+                      ),
                       style: OutlinedButton.styleFrom(
                         visualDensity: VisualDensity.compact,
                       ),
@@ -305,7 +320,10 @@ class _AiModelsSettingsSectionState extends State<AiModelsSettingsSection> {
                     FilledButton.icon(
                       onPressed: () => _manager.download(spec),
                       icon: const Icon(Icons.download_rounded, size: 16),
-                      label: const Text('Download', style: TextStyle(fontSize: 12)),
+                      label: const Text(
+                        'Download',
+                        style: TextStyle(fontSize: 12),
+                      ),
                       style: FilledButton.styleFrom(
                         visualDensity: VisualDensity.compact,
                       ),

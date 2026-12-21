@@ -113,13 +113,22 @@ class AiProviderSettingsService {
             ? baseUrl.trim()
             : provider.defaultBaseUrl)
         .replaceAll(RegExp(r'/+$'), '');
+    if (!cleanBase.toLowerCase().startsWith('https://')) {
+      return (
+        ok: false,
+        models: const <String>[],
+        error: 'Base URL must use HTTPS.',
+      );
+    }
 
     try {
       final ids = <String>{};
       if (provider == AiProviderType.gemini) {
         final resp = await _dio.get(
           '$cleanBase/models',
-          queryParameters: {'key': trimmedKey},
+          options: Options(
+            headers: {'x-goog-api-key': trimmedKey},
+          ),
         );
         final list = (resp.data is Map) ? resp.data['models'] as List? : null;
         if (list != null) {
@@ -199,13 +208,18 @@ class AiProviderSettingsService {
             ? baseUrl.trim()
             : provider.defaultBaseUrl)
         .replaceAll(RegExp(r'/+$'), '');
+    if (!cleanBase.toLowerCase().startsWith('https://')) {
+      return (ok: false, message: 'Base URL must use HTTPS.');
+    }
 
     try {
       if (provider == AiProviderType.gemini) {
-        final url =
-            '$cleanBase/models/$effectiveModel:generateContent?key=$trimmedKey';
+        final url = '$cleanBase/models/$effectiveModel:generateContent';
         final resp = await _dio.post(
           url,
+          options: Options(
+            headers: {'x-goog-api-key': trimmedKey},
+          ),
           data: {
             'contents': [
               {

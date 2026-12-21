@@ -12,6 +12,9 @@ import '../providers/pip_provider.dart';
 import '../../../providers/settings_provider.dart';
 import 'gesture_detector_widget.dart';
 import 'controls_overlay_widget.dart';
+import 'ai_tools_sheet_widget.dart';
+import 'live_caption_overlay.dart';
+import '../services/streaming_caption_service.dart';
 import 'locked_overlay_widget.dart';
 import 'up_next_button_widget.dart';
 import 'brightness_volume_indicator.dart';
@@ -62,37 +65,37 @@ typedef _PlayerView = ({
 });
 
 _PlayerView _playerViewOf(VideoPlayerState s) => (
-      hasError: s.hasError,
-      errorMessage: s.errorMessage,
-      isLoading: s.isLoading,
-      isBuffering: s.isBuffering,
-      showControls: s.showControls,
-      isLocked: s.isLocked,
-      showSeekPreview: s.showSeekPreview,
-      isSeekingHorizontally: s.isSeekingHorizontally,
-      seekPreviewThumbnail: s.seekPreviewThumbnail,
-      seekPreviewPosition: s.seekPreviewPosition,
-      accumulatedSeekSeconds: s.accumulatedSeekSeconds,
-      currentUrl: s.currentUrl,
-      showResumePrompt: s.showResumePrompt,
-      resumePosition: s.resumePosition,
-      showSkipIntroPrompt: s.showSkipIntroPrompt,
-      skipIntroPosition: s.skipIntroPosition,
-      showSeekIndicator: s.showSeekIndicator,
-      seekDirection: s.seekDirection,
-      seekSeconds: s.seekSeconds,
-      showBrightnessIndicator: s.showBrightnessIndicator,
-      brightness: s.brightness,
-      showVolumeIndicator: s.showVolumeIndicator,
-      volume: s.volume,
-      showSpeedIndicator: s.showSpeedIndicator,
-      is2xSpeed: s.is2xSpeed,
-      videoFit: s.videoFit,
-      isFlippedHorizontally: s.isFlippedHorizontally,
-      isFlippedVertically: s.isFlippedVertically,
-      currentVideoTrack: s.currentVideoTrack,
-      currentTitle: s.currentTitle,
-    );
+  hasError: s.hasError,
+  errorMessage: s.errorMessage,
+  isLoading: s.isLoading,
+  isBuffering: s.isBuffering,
+  showControls: s.showControls,
+  isLocked: s.isLocked,
+  showSeekPreview: s.showSeekPreview,
+  isSeekingHorizontally: s.isSeekingHorizontally,
+  seekPreviewThumbnail: s.seekPreviewThumbnail,
+  seekPreviewPosition: s.seekPreviewPosition,
+  accumulatedSeekSeconds: s.accumulatedSeekSeconds,
+  currentUrl: s.currentUrl,
+  showResumePrompt: s.showResumePrompt,
+  resumePosition: s.resumePosition,
+  showSkipIntroPrompt: s.showSkipIntroPrompt,
+  skipIntroPosition: s.skipIntroPosition,
+  showSeekIndicator: s.showSeekIndicator,
+  seekDirection: s.seekDirection,
+  seekSeconds: s.seekSeconds,
+  showBrightnessIndicator: s.showBrightnessIndicator,
+  brightness: s.brightness,
+  showVolumeIndicator: s.showVolumeIndicator,
+  volume: s.volume,
+  showSpeedIndicator: s.showSpeedIndicator,
+  is2xSpeed: s.is2xSpeed,
+  videoFit: s.videoFit,
+  isFlippedHorizontally: s.isFlippedHorizontally,
+  isFlippedVertically: s.isFlippedVertically,
+  currentVideoTrack: s.currentVideoTrack,
+  currentTitle: s.currentTitle,
+);
 
 /// Up Next progress: 1.0 at [leadSeconds] before the end, 0.0 when hidden.
 double _upNextProgressFor(
@@ -199,7 +202,8 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
       // playing until the app restarted.
       final existing = notifier.currentPlaylist;
       final playerState = ref.read(videoPlayerProvider);
-      final stillActive = playerState.currentUrl.isNotEmpty &&
+      final stillActive =
+          playerState.currentUrl.isNotEmpty &&
           (playerState.isPlaying ||
               playerState.isBuffering ||
               playerState.position > Duration.zero);
@@ -212,7 +216,9 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
       if (!alreadyLoaded) {
         await notifier.openPlaylist(widget.playlist);
       } else {
-        debugPrint('🎬 Playlist already loaded - skipping re-open on re-attach');
+        debugPrint(
+          '🎬 Playlist already loaded - skipping re-open on re-attach',
+        );
       }
 
       if (_isDisposed || !mounted || _isExiting) return;
@@ -246,8 +252,7 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
     if (identical(a, b)) return true;
     if (a.items.length != b.items.length) return false;
     for (var i = 0; i < a.items.length; i++) {
-      if (a.items[i].url != b.items[i].url ||
-          a.items[i].id != b.items[i].id) {
+      if (a.items[i].url != b.items[i].url || a.items[i].id != b.items[i].id) {
         return false;
       }
     }
@@ -278,8 +283,7 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
           // Respect the app's background-playback setting: when enabled,
           // keep playing in the background (audio continues) instead of
           // force-pausing. Native PiP / background modes always continue.
-          final bgEnabled =
-              ref.read(settingsProvider).backgroundAudioEnabled;
+          final bgEnabled = ref.read(settingsProvider).backgroundAudioEnabled;
           if (!bgEnabled &&
               playerState.mode != PlayerMode.pip &&
               playerState.mode != PlayerMode.background) {
@@ -370,6 +374,7 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
     _isDisposed = true;
     _swipeReturnController.dispose();
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(StreamingCaptionService.instance.stop());
     super.dispose();
   }
 
@@ -442,7 +447,10 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
               _buildLoadingOverlay(playerState),
 
             // Layer 3: Buffering indicator (hidden when controls are visible — play button spinner handles it)
-            if (playerState.isBuffering && !playerState.isLoading && isReady && !playerState.showControls)
+            if (playerState.isBuffering &&
+                !playerState.isLoading &&
+                isReady &&
+                !playerState.showControls)
               _buildBufferingIndicator(),
 
             // Layer 4: Gesture detector
@@ -492,6 +500,9 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
                 showPiPButton: widget.showPiPButton,
               ),
 
+            // Live streaming captions (sherpa-onnx online recognizer).
+            if (isReady && !pipState.isNativeActive) const LiveCaptionOverlay(),
+
             // Resume-from-last-position prompt: translucent dialog when the
             // controls are visible, top-left banner when they are hidden.
             if (isReady &&
@@ -509,6 +520,11 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
             // Layer 6: Locked overlay
             if (playerState.isLocked) const LockedOverlayWidget(),
 
+            // Compact spinner pill for long-running AI tasks that continue in
+            // the background after the AI tools sheet is dismissed.
+            if (isReady && !pipState.isNativeActive)
+              const VideoPlayerAiTaskIndicator(),
+
             // YouTube-style "Up Next" button: top-left, appears in the last
             // 10 seconds when controls are hidden or locked and a next item
             // exists. Placed above the locked overlay so it stays tappable.
@@ -517,8 +533,7 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
                 upNextProgress > 0 &&
                 ref.watch(settingsProvider).showUpNextButton)
               UpNextButtonWidget(
-                nextMedia:
-                    widget.playlist.items[playerState.currentIndex + 1],
+                nextMedia: widget.playlist.items[playerState.currentIndex + 1],
                 progress: upNextProgress,
                 // Right side always; when locked, sit left of the lock button.
                 rightOffset: playerState.isLocked ? 76 : 16,
@@ -621,7 +636,11 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
       double aspectRatio = 16 / 9;
       try {
         final vt = playerState.currentVideoTrack;
-        if (vt != null && vt.w != null && vt.h != null && vt.w! > 0 && vt.h! > 0) {
+        if (vt != null &&
+            vt.w != null &&
+            vt.h != null &&
+            vt.w! > 0 &&
+            vt.h! > 0) {
           aspectRatio = vt.w! / vt.h!;
         }
       } catch (_) {}
@@ -638,10 +657,7 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
 
       // YouTube/X-style vertical swipe preview: the frame follows the finger.
       if (_swipeDy != 0) {
-        return Transform.translate(
-          offset: Offset(0, _swipeDy),
-          child: frame,
-        );
+        return Transform.translate(offset: Offset(0, _swipeDy), child: frame);
       }
       return frame;
     } catch (e) {
@@ -1090,12 +1106,12 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
       final oldScale = _zoomScale;
       final newScale = (_pinchStartScale * scale).clamp(1.0, 4.0);
       final screenSize = MediaQuery.sizeOf(context);
-      final screenCenter =
-          Offset(screenSize.width / 2, screenSize.height / 2);
+      final screenCenter = Offset(screenSize.width / 2, screenSize.height / 2);
       setState(() {
         _zoomScale = newScale;
         // Keep the point under the pinch anchored as the scale changes.
-        _zoomOffset = _zoomOffset +
+        _zoomOffset =
+            _zoomOffset +
             Offset(
               (oldScale - newScale) * (focalPoint.dx - screenCenter.dx),
               (oldScale - newScale) * (focalPoint.dy - screenCenter.dy),
@@ -1152,8 +1168,10 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
   void _panVideo(Offset delta) {
     if (!mounted) return;
     setState(() {
-      _zoomOffset =
-          Offset(_zoomOffset.dx + delta.dx, _zoomOffset.dy + delta.dy);
+      _zoomOffset = Offset(
+        _zoomOffset.dx + delta.dx,
+        _zoomOffset.dy + delta.dy,
+      );
       _clampZoomOffset();
     });
   }

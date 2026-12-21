@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'services/storyboard_service.dart';
+
 class VideoPlayerInit {
   static bool _isInitialized = false;
 
@@ -15,6 +17,10 @@ class VideoPlayerInit {
 
       // Initialize MediaKit
       MediaKit.ensureInitialized();
+
+      // Subscribe background storyboard work to playback activity once, so
+      // storyboards are generated after a pause and cancelled on resume.
+      StoryboardService.instance.ensureStarted();
 
       _isInitialized = true;
       debugPrint('✅ MediaKit initialized successfully');

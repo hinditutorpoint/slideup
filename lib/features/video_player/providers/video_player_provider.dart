@@ -140,9 +140,7 @@ class VideoPlayerNotifier extends Notifier<VideoPlayerState> {
       final current = currentMedia;
       final isNetwork = url.startsWith('http://') || url.startsWith('https://');
       final file = MediaFile(
-        id: isNetwork
-            ? url
-            : (state.currentFileId ?? current?.id ?? url),
+        id: isNetwork ? url : (state.currentFileId ?? current?.id ?? url),
         name: current?.title ?? state.currentTitle,
         path: url,
         type: MediaType.video,
@@ -161,15 +159,13 @@ class VideoPlayerNotifier extends Notifier<VideoPlayerState> {
 
       // Always record position/access (independent of Recent History setting)
       // so "Ask to Resume" keeps working even when history is disabled.
-      await ref.read(mediaProvider.notifier).recordPlayback(
-        file,
-        position: state.position,
-      );
+      await ref
+          .read(mediaProvider.notifier)
+          .recordPlayback(file, position: state.position);
 
-      final enabled = Hive.box('settings').get(
-        'recentHistoryEnabled',
-        defaultValue: true,
-      ) as bool;
+      final enabled =
+          Hive.box('settings').get('recentHistoryEnabled', defaultValue: true)
+              as bool;
       if (!enabled) return;
 
       await ref.read(mediaProvider.notifier).addToRecent(file);
@@ -262,10 +258,9 @@ class VideoPlayerNotifier extends Notifier<VideoPlayerState> {
           duration: current?.duration?.inMilliseconds,
           lastPosition: position.inMilliseconds,
         );
-        await ref.read(mediaProvider.notifier).recordPlayback(
-          file,
-          position: position,
-        );
+        await ref
+            .read(mediaProvider.notifier)
+            .recordPlayback(file, position: position);
       }
     } catch (e) {
       debugPrint('❌ Save position error: $e');
@@ -703,21 +698,33 @@ class VideoPlayerNotifier extends Notifier<VideoPlayerState> {
     }
   }
 
-  Future<void> setVideoFilter(String vf) async {
-    if (isDisposed) return;
+  Future<bool> setVideoFilter(String vf) async {
+    if (isDisposed) return false;
     try {
-      await service.setVideoFilter(vf);
+      return await service.setVideoFilter(vf);
     } catch (e) {
       debugPrint('❌ Set video filter error: $e');
+      return false;
     }
   }
 
-  Future<void> setGlslShader(String shaderPath) async {
-    if (isDisposed) return;
+  Future<bool> setVideoEnhance(bool enabled) async {
+    if (isDisposed) return false;
     try {
-      await service.setGlslShader(shaderPath);
+      return await service.setVideoEnhance(enabled);
+    } catch (e) {
+      debugPrint('❌ Set video enhance error: $e');
+      return false;
+    }
+  }
+
+  Future<bool> setGlslShader(String shaderPath) async {
+    if (isDisposed) return false;
+    try {
+      return await service.setGlslShader(shaderPath);
     } catch (e) {
       debugPrint('❌ Set GLSL shader error: $e');
+      return false;
     }
   }
 

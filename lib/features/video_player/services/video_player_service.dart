@@ -11,8 +11,11 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:path_provider/path_provider.dart';
+import '../../../services/media_work_scheduler.dart';
 import '../video_player_init.dart';
 import 'pip_service.dart';
+import 'playback_activity.dart';
+import 'seek_preview_service.dart';
 
 import '../models/video_player_state.dart';
 import '../models/player_settings.dart';
@@ -111,7 +114,7 @@ class VideoPlayerService {
       _player = mk.Player(
         configuration: mk.PlayerConfiguration(
           title: 'Video Player',
-          bufferSize: 32 * 1024 * 1024,
+          bufferSize: await _adaptivePlayerBufferBytes(),
           ready: () => debugPrint('✅ Player ready'),
         ),
       );
@@ -305,9 +308,10 @@ class VideoPlayerService {
                 if (savedPosition == null &&
                     (newFileId.startsWith('http://') ||
                         newFileId.startsWith('https://'))) {
-                  savedPosition = await SettingsStorageService.getPlaybackPosition(
-                    newFileId.hashCode.toString(),
-                  );
+                  savedPosition =
+                      await SettingsStorageService.getPlaybackPosition(
+                        newFileId.hashCode.toString(),
+                      );
                 }
                 if (savedPosition != null && savedPosition.inSeconds > 5) {
                   resumeCandidate = true;
@@ -381,9 +385,45 @@ class VideoPlayerService {
       if (!_stateController.isClosed) {
         _stateController.add(_state);
       }
+      _publishPlaybackActivity();
     } catch (e) {
       debugPrint('⚠️ Failed to update state: $e');
     }
+  }
+
+  /// Publishes playback state for background services. The player never
+  /// starts or cancels storyboard/thumbnail work itself - StoryboardService
+  /// subscribes to this bus and MediaWorkScheduler gates it on playback.
+  void _publishPlaybackActivity() {
+    if (_isDisposed) return;
+    PlaybackActivityBus.instance.publish(
+      PlaybackActivity(
+        isPlaying: _state.isPlaying,
+        videoPath: _state.currentUrl,
+        position: _state.position,
+        duration: _state.duration,
+      ),
+    );
+  }
+
+  /// Player buffer sized for the device: the 32 MB default is counterproductive
+  /// on 2-3 GB phones that are already swapping.
+  static Future<int> _adaptivePlayerBufferBytes() async {
+    try {
+      final lines = await File('/proc/meminfo').readAsLines();
+      for (final line in lines) {
+        if (!line.startsWith('MemTotal:')) continue;
+        final kb = int.tryParse(line.replaceAll(RegExp(r'[^0-9]'), ''));
+        if (kb == null) break;
+        final mb = kb / 1024;
+        if (mb <= 3072) return 8 * 1024 * 1024;
+        if (mb <= 4096) return 16 * 1024 * 1024;
+        return 32 * 1024 * 1024;
+      }
+    } catch (_) {
+      // /proc/meminfo is not readable on every platform.
+    }
+    return 16 * 1024 * 1024;
   }
 
   void updateState(VideoPlayerState newState) {
@@ -463,10 +503,33 @@ class VideoPlayerService {
       () async {
         if (_isDisposed || !_state.isSeekingHorizontally) return;
 
-        final thumbnail = await generateThumbnailAtPosition(position);
+        final videoPath = _state.currentUrl;
+        final duration = _state.duration;
 
-        if (!_isDisposed && _state.isSeekingHorizontally) {
-          _updateState(_state.copyWith(seekPreviewThumbnail: thumbnail));
+        // Prefer an already generated storyboard frame: it is an instant
+        // memory lookup and costs no extra FFmpeg process during playback.
+        Uint8List? preview = SeekPreviewService.instance.storyboardFrameFor(
+          videoPath: videoPath,
+          position: position,
+          duration: duration,
+        );
+
+        // No storyboard yet: a single thumbnail is much cheaper than 12
+        // storyboard frames. Route it through the scheduler so it outranks
+        // storyboard work and never runs more than one FFmpeg at a time.
+        MediaWorkScheduler.instance.cancelByPrefix('seekpreview:');
+        preview ??= await MediaWorkScheduler.instance.schedule<Uint8List?>(
+          id: 'seekpreview:$videoPath:${position.inMilliseconds}',
+          priority: MediaWorkPriority.seekPreview,
+          pauseOnly: false,
+          videoPath: videoPath,
+          task: (token) => generateThumbnailAtPosition(position),
+        );
+
+        if (!_isDisposed &&
+            _state.isSeekingHorizontally &&
+            _state.currentUrl == videoPath) {
+          _updateState(_state.copyWith(seekPreviewThumbnail: preview));
         }
       },
     );
@@ -631,6 +694,21 @@ class VideoPlayerService {
       return;
     }
 
+    // Cleartext HTTP is blocked by network_security_config.xml. Fail fast with
+    // a clear message instead of a confusing generic playback error.
+    final requestedUrls = [url, ...?playlist];
+    if (requestedUrls.any((u) => u.toLowerCase().startsWith('http://'))) {
+      _updateState(
+        _state.copyWith(
+          isLoading: false,
+          hasError: true,
+          errorMessage:
+              'Insecure HTTP streams are blocked. Please use an HTTPS link.',
+        ),
+      );
+      return;
+    }
+
     _updateState(
       _state.copyWith(isLoading: true, isCompleted: false, clearError: true),
     );
@@ -657,8 +735,9 @@ class VideoPlayerService {
       var resumeCandidate = false;
       if (_settings.rememberPosition && fileId != null) {
         try {
-          var savedPosition =
-              await SettingsStorageService.getPlaybackPosition(fileId);
+          var savedPosition = await SettingsStorageService.getPlaybackPosition(
+            fileId,
+          );
           // Network URLs played via the launcher may have been saved under the
           // url.hashCode key (PlayerMedia.fromUrl) while recent-history items
           // pass the raw URL as fileId. Try both.
@@ -793,10 +872,9 @@ class VideoPlayerService {
     String fileId,
   ) async {
     try {
-      final ask = Hive.box('settings').get(
-            'askResumeLastPosition',
-            defaultValue: false,
-          ) as bool;
+      final ask =
+          Hive.box('settings').get('askResumeLastPosition', defaultValue: false)
+              as bool;
       if (!ask) return true;
 
       // Surface the prompt inside the player UI (transparent dialog when
@@ -852,10 +930,10 @@ class VideoPlayerService {
               as bool;
       if (!enabled) return;
       final interactionRequired =
-          Hive.box('settings').get(
-                'skipIntroInteractionRequired',
-                defaultValue: false,
-              ) as bool;
+          Hive.box(
+                'settings',
+              ).get('skipIntroInteractionRequired', defaultValue: false)
+              as bool;
       final leadSeconds =
           Hive.box('settings').get('skipIntroLeadSeconds', defaultValue: 30)
               as int;
@@ -1392,35 +1470,114 @@ class VideoPlayerService {
     }
   }
 
-  /// Apply a real-time mpv/FFmpeg video filter string (e.g. live Enhance
-  /// sharpness + contrast boost). Pass an empty string to clear filters.
-  Future<void> setVideoFilter(String vf) async {
-    if (_isDisposed || _player == null) return;
+  /// Apply a real-time mpv video filter string (e.g. live Enhance sharpness +
+  /// contrast boost). Pass an empty string to clear filters.
+  ///
+  /// Returns true when mpv actually accepted the filter, so the UI can avoid
+  /// showing a toggle as active when the Android video output rejects it.
+  Future<bool> setVideoFilter(String vf) async {
+    if (_isDisposed || _player == null) return false;
     try {
       final platform = _player!.platform;
-      if (platform is mk.NativePlayer) {
-        await platform.setProperty('vf', vf);
-        debugPrint('✨ Video filter applied: ${vf.isEmpty ? "none" : vf}');
+      if (platform is! mk.NativePlayer) return false;
+      await platform.setProperty('vf', vf);
+      final expected = vf.replaceAll(' ', '').trim();
+      if (expected.isEmpty) {
+        debugPrint('✨ Video filter cleared');
+        return true;
       }
+      final applied = (await platform.getProperty(
+        'vf',
+      )).replaceAll(' ', '').trim();
+      final firstFilter = expected.split(',').first;
+      final ok = applied.toLowerCase().contains(firstFilter.toLowerCase());
+      if (!ok) {
+        debugPrint('⚠️ Video filter was not accepted by mpv: "$applied"');
+        try {
+          await platform.setProperty('vf', '');
+        } catch (_) {}
+      } else {
+        debugPrint('✨ Video filter applied: $vf');
+      }
+      return ok;
     } catch (e) {
       debugPrint('❌ Failed to apply video filter: $e');
+      return false;
+    }
+  }
+
+  /// Apply the live "Enhance Quality" mode using mpv's native video
+  /// equalizer properties. The bundled libmpv has a stripped FFmpeg filter set
+  /// (no `unsharp`/`eq` filters), so setting `vf` aborts playback. Native
+  /// `contrast`/`saturation`/`gamma`/`brightness` properties work on every
+  /// video output without requiring libavfilter.
+  Future<bool> setVideoEnhance(bool enabled) async {
+    if (_isDisposed || _player == null) return false;
+    try {
+      final platform = _player!.platform;
+      if (platform is! mk.NativePlayer) return false;
+      final properties = <String, String>{
+        'contrast': enabled ? '9' : '0',
+        'saturation': enabled ? '14' : '0',
+        'gamma': enabled ? '3' : '0',
+        'brightness': enabled ? '2' : '0',
+      };
+      for (final entry in properties.entries) {
+        await platform.setProperty(entry.key, entry.value);
+      }
+      if (!enabled) {
+        debugPrint('✨ Video enhance cleared');
+        return true;
+      }
+      final applied = (await platform.getProperty('contrast')).trim();
+      final ok = applied != '0' && applied.isNotEmpty;
+      if (!ok) {
+        debugPrint('⚠️ Video enhance was not accepted by mpv: "$applied"');
+        for (final key in properties.keys) {
+          try {
+            await platform.setProperty(key, '0');
+          } catch (_) {}
+        }
+      } else {
+        debugPrint('✨ Video enhance applied');
+      }
+      return ok;
+    } catch (e) {
+      debugPrint('❌ Failed to apply video enhance: $e');
+      return false;
     }
   }
 
   /// Apply a live mpv GLSL shader (e.g. FSRCNNX x2) for real-time GPU
   /// upscaling. Pass an empty string to disable shaders.
-  Future<void> setGlslShader(String shaderPath) async {
-    if (_isDisposed || _player == null) return;
+  ///
+  /// Returns true when the mpv video output accepted the shader property.
+  Future<bool> setGlslShader(String shaderPath) async {
+    if (_isDisposed || _player == null) return false;
     try {
       final platform = _player!.platform;
-      if (platform is mk.NativePlayer) {
-        await platform.setProperty('glsl-shaders', shaderPath);
-        debugPrint(
-          '🎮 GLSL shader applied: ${shaderPath.isEmpty ? "none" : shaderPath}',
-        );
+      if (platform is! mk.NativePlayer) return false;
+      await platform.setProperty('glsl-shaders', shaderPath);
+      if (shaderPath.isEmpty) {
+        debugPrint('🎮 GLSL shader cleared');
+        return true;
       }
+      final applied = (await platform.getProperty('glsl-shaders')).trim();
+      final ok = applied.isNotEmpty;
+      if (!ok) {
+        debugPrint(
+          '⚠️ GLSL shaders are not supported by the current video output',
+        );
+        try {
+          await platform.setProperty('glsl-shaders', '');
+        } catch (_) {}
+      } else {
+        debugPrint('🎮 GLSL shader applied: $shaderPath');
+      }
+      return ok;
     } catch (e) {
       debugPrint('❌ Failed to apply GLSL shader: $e');
+      return false;
     }
   }
 
@@ -1662,7 +1819,9 @@ class VideoPlayerService {
 
   Future<void> toggleLoopPlaylist() async {
     if (_isDisposed) return;
-    final newSettings = _settings.copyWith(loopPlaylist: !_settings.loopPlaylist);
+    final newSettings = _settings.copyWith(
+      loopPlaylist: !_settings.loopPlaylist,
+    );
     await updateSettings(newSettings);
   }
 

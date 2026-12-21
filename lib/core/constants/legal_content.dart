@@ -7,7 +7,7 @@ class LegalContent {
   static const String grievanceOfficerEmail = 'hinditutorpoint@gmail.com';
   static const String companyWebsite =
       'https://hinditutorpoint.github.io/slideup/';
-  static const String lastUpdated = 'December 19, 2026';
+  static const String lastUpdated = 'December 21, 2026';
 
   static const String privacyPolicy =
       '''
@@ -31,7 +31,11 @@ $appName is primarily a local multimedia player, editor, and document reader. Yo
 • Sensitive vault keys, SAF folder grants, databases, and temporary decrypted caches are excluded from Android cloud backup and device-to-device transfer rules.
 
 1.3 Network Requests
-• When you voluntarily use online features (such as IPTV playlists, Archive.org search, AdGuard filter updates, Pixabay stock media, AI image generation, Google Cast, or the in-app private browser), requests are sent directly to the respective destination servers. We do not store your browsing history or media files on remote servers.
+• When you voluntarily use online features (such as IPTV playlists, Archive.org search, AdGuard filter updates, Pixabay stock media, optional AI model downloads, the optional AI Editing Planner, AI image generation, Google Cast, or the in-app private browser), requests are sent directly to the respective destination servers. We do not store your browsing history or media files on remote servers.
+
+1.4 On-Device AI Processing
+• Video Player AI tools (automatic subtitles, transcript search, silence detection, chapter detection, audio event detection, on-device speech denoising and text-to-speech readout) run locally on your device using downloaded model files. Your audio and video content is not uploaded to our servers.
+• The optional AI Editing Planner and AI Image Generation features are the only AI features that transmit text prompts, and only when you configure a provider and use those features.
 
 2. PERMISSIONS AND THEIR PURPOSES
 
@@ -52,7 +56,9 @@ The App connects to third-party services only when you use the corresponding fea
 • User-Provided IPTV / M3U Playlists & XTream Servers: Direct streaming from URLs you supply. Note: While HTTPS is enforced by default, legacy third-party stream servers you enter may require secure HTTPS URLs.
 • AdGuard Filter Lists (raw.githubusercontent.com/AdguardTeam/AdguardFilters): Downloaded locally only to block advertising and tracking domains inside the private browser.
 • Pixabay Stock Media API (optional, when configured): Search and preview of royalty-free stock media/music in the editor.
-• AI Image Generation APIs (optional, when configured): Text prompts you submit are transmitted to your selected AI provider (such as Stability AI, OpenAI, Replicate, DeepAI, Lexica, OpenRouter) or the project Cloudflare Worker endpoint (smplus.hinditutorpoint.workers.dev).
+• AI Model Download Hosts (GitHub, Hugging Face, optional): On-device AI model files (speech recognition, speech enhancement, voice activity detection, punctuation, audio tagging, upscaling, background removal, text-to-speech) are downloaded only when you explicitly request them in Settings → AI Models. No personal data is sent in these requests.
+• AI Editing Planner (optional, when configured): When you connect your own Gemini, OpenAI, or OpenAI-compatible API key, the text editing instruction you enter is sent to that provider so it can be converted into an edit plan. API keys are stored encrypted using Android secure storage and are never sent anywhere except the provider you configured.
+• AI Image Generation APIs (optional, when configured): Text prompts you submit are transmitted to your selected AI provider (such as Stability AI, OpenAI, Replicate, DeepAI, Lexica, OpenRouter) or the developer-operated Cloudflare Worker endpoint (smplus.hinditutorpoint.workers.dev). We do not retain submitted prompts on our own servers.
 • Google Cast: Local-network media casting powered by Google Play services Cast framework.
 • Embedded WebView (Private Browser): Websites you visit operate under their own privacy policies. Private mode disables persistent caching and third-party cookies and enforces safe browsing and strict mixed-content blocking.
 

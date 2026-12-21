@@ -11,6 +11,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/utils/download_location_helper.dart';
+import '../../../navigation_service.dart';
 import '../../../screens/settings_screen.dart';
 import '../../../services/saf_service.dart';
 import '../../ai_models/models/ai_model_spec.dart';
@@ -19,6 +20,7 @@ import '../../ai_models/services/ai_model_manager.dart';
 import '../../speaker_player/services/tts_service.dart';
 import '../../speaker_player/tts_controller.dart';
 import '../providers/video_player_provider.dart';
+import '../services/streaming_caption_service.dart';
 
 /// Compact translucent bottom sheet displaying all offline AI tools for Video Player.
 Future<void> showVideoPlayerAiSheet(BuildContext context) {
@@ -31,11 +33,45 @@ Future<void> showVideoPlayerAiSheet(BuildContext context) {
   );
 }
 
+/// App-level ScaffoldMessenger above the root navigator. Safe to use after
+/// the AI tools sheet has been dismissed.
+ScaffoldMessengerState? _rootScaffoldMessenger() {
+  final ctx = rootNavigatorKey.currentContext;
+  if (ctx == null) return null;
+  return ScaffoldMessenger.maybeOf(ctx);
+}
+
+void _openAiSettings() {
+  final navigator = rootNavigatorKey.currentState;
+  if (navigator == null) return;
+  navigator.push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
+}
+
 /// Persistent session state for Video Player AI toggles so live filters and
 /// monitors keep running even after closing the bottom sheet.
 class _VideoAiRuntime {
   _VideoAiRuntime._();
   static final _VideoAiRuntime instance = _VideoAiRuntime._();
+
+  /// Label of the one long-running AI task currently running, or null.
+  /// Drives the compact top-of-player spinner so work can continue after the
+  /// tools sheet is dismissed.
+  final ValueNotifier<String?> taskStatus = ValueNotifier<String?>(null);
+
+  bool get isTaskRunning => taskStatus.value != null;
+
+  /// Claims the single task slot. Returns false when another task is active.
+  bool startTask(String label) {
+    if (taskStatus.value != null) return false;
+    taskStatus.value = label;
+    return true;
+  }
+
+  void finishTask() {
+    if (taskStatus.value != null) taskStatus.value = null;
+  }
+
+  bool get isScanningSilence => _activeScanSessionId != null;
 
   bool ttsReadout = false;
   bool dialogueBoost = false;
@@ -83,8 +119,7 @@ class _VideoAiRuntime {
   void cacheSilences(
     String videoPath,
     List<({Duration start, Duration end})> gaps,
-  ) =>
-      _cachePut(cachedSilences, videoPath, gaps);
+  ) => _cachePut(cachedSilences, videoPath, gaps);
 
   void setActiveScanSession(int? sessionId) => _activeScanSessionId = sessionId;
 
@@ -94,9 +129,7 @@ class _VideoAiRuntime {
     if (id != null) unawaited(FFmpegKit.cancel(id));
   }
 
-  String buildAudioFilter() => '';
-
-  /// Apply Dialogue Boost / Noise Reduction safely without `lavfi`:
+  /// Apply Dialogue / Volume Trim safely without `lavfi`:
   /// `media_kit_libs_android_video` ships a stripped libmpv binary where
   /// FFmpeg `lavfi` audio filters (`highpass`, `equalizer`, `afftdn`) fail
   /// with "Audio filter initialized failed". Use native mpv volume gain.
@@ -118,7 +151,9 @@ class _VideoAiRuntime {
     _silenceTimer?.cancel();
     _seekingSilence = false;
     if (!silenceSkip) return;
-    _silenceTimer = Timer.periodic(const Duration(milliseconds: 350), (_) async {
+    _silenceTimer = Timer.periodic(const Duration(milliseconds: 350), (
+      _,
+    ) async {
       if (!silenceSkip) {
         _silenceTimer?.cancel();
         _silenceTimer = null;
@@ -137,8 +172,7 @@ class _VideoAiRuntime {
       if (gaps == null || gaps.isEmpty) return;
       final pos = state.position;
       for (final g in gaps) {
-        if (pos >= g.start &&
-            pos < g.end - const Duration(milliseconds: 250)) {
+        if (pos >= g.start && pos < g.end - const Duration(milliseconds: 250)) {
           _seekingSilence = true;
           try {
             await container.read(videoPlayerProvider.notifier).seek(g.end);
@@ -237,6 +271,80 @@ class _VideoAiRuntime {
   }
 }
 
+/// Compact spinner pill shown at the top of the video player while an AI task
+/// keeps running in the background after the tools sheet is dismissed.
+class VideoPlayerAiTaskIndicator extends StatelessWidget {
+  const VideoPlayerAiTaskIndicator({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<String?>(
+      valueListenable: _VideoAiRuntime.instance.taskStatus,
+      builder: (context, status, _) {
+        if (status == null) return const SizedBox.shrink();
+        return IgnorePointer(
+          child: SafeArea(
+            bottom: false,
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 54),
+                child: Container(
+                  constraints: const BoxConstraints(maxWidth: 240),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xD9101018),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: const Color(0x26FFFFFF)),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x55000000),
+                        blurRadius: 10,
+                        offset: Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            Color(0xFF5B8CFF),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          status,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 class VideoPlayerAiToolsSheet extends ConsumerStatefulWidget {
   const VideoPlayerAiToolsSheet({super.key});
 
@@ -254,10 +362,13 @@ class VideoPlayerAiToolsSheet extends ConsumerStatefulWidget {
     final next = !rt.enhanceQuality;
     rt.enhanceQuality = next;
     rt.enhanceNotifier.value = next;
-    final vf = next
-        ? 'lavfi=[unsharp=5:5:0.75:5:5:0.0,eq=contrast=1.08:saturation=1.12]'
-        : '';
-    await ref.read(videoPlayerProvider.notifier).setVideoFilter(vf);
+    final ok = await ref
+        .read(videoPlayerProvider.notifier)
+        .setVideoEnhance(next);
+    if (!ok && next) {
+      rt.enhanceQuality = false;
+      rt.enhanceNotifier.value = false;
+    }
   }
 
   static Future<void> toggleDialogue(WidgetRef ref) async {
@@ -281,12 +392,12 @@ class _VideoPlayerAiToolsSheetState
   ProviderContainer get _container =>
       ProviderScope.containerOf(context, listen: false);
 
-  bool _busy = false;
-  String? _status;
-
   void _toast(String msg, {SnackBarAction? action, int ms = 1800}) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
+    final messenger =
+        _rootScaffoldMessenger() ??
+        (mounted ? ScaffoldMessenger.maybeOf(context) : null);
+    if (messenger == null) return;
+    messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
@@ -298,7 +409,26 @@ class _VideoPlayerAiToolsSheetState
       );
   }
 
+  /// Claims the single background task slot and dismisses the sheet so the
+  /// player's compact top spinner shows progress while the user keeps
+  /// watching. Returns false (with a toast) when another task is running.
+  bool _beginBackgroundTask(String label) {
+    if (!_rt.startTask(label)) {
+      _toast('Another AI task is already running.', ms: 2000);
+      return false;
+    }
+    HapticFeedback.selectionClick();
+    if (mounted) {
+      final route = ModalRoute.of(context);
+      if (route != null && route.isCurrent) {
+        Navigator.of(context).pop();
+      }
+    }
+    return true;
+  }
+
   String? _localVideoPath() {
+    if (!mounted) return null;
     final p = ref.read(videoPlayerProvider).currentUrl;
     if (p.isEmpty ||
         p.startsWith('http://') ||
@@ -331,7 +461,9 @@ class _VideoPlayerAiToolsSheetState
     for (int i = 0; i < segments.length; i++) {
       final seg = segments[i];
       buf.writeln('${i + 1}');
-      buf.writeln('${_formatSrtTime(seg.start)} --> ${_formatSrtTime(seg.end)}');
+      buf.writeln(
+        '${_formatSrtTime(seg.start)} --> ${_formatSrtTime(seg.end)}',
+      );
       buf.writeln(seg.text.trim());
       buf.writeln();
     }
@@ -340,40 +472,35 @@ class _VideoPlayerAiToolsSheetState
 
   // ── Tool 1: Auto Subtitles ────────────────────────────────────────────────
   Future<void> _generateAutoSubtitles() async {
-    if (_busy) return;
+    if (!mounted) return;
+    if (_rt.isTaskRunning) {
+      _toast('Another AI task is already running.', ms: 2000);
+      return;
+    }
     final videoPath = _localVideoPath();
     if (videoPath == null) {
       _toast('Auto Subtitles works on local video files.');
       return;
     }
-    HapticFeedback.selectionClick();
-    setState(() {
-      _busy = true;
-      _status = 'Generating offline subtitles...';
-    });
+    final container = _container;
+    if (!_beginBackgroundTask('Preparing subtitles...')) return;
     try {
       final res = await AiMediaService.instance.generateCaptions(
         videoPath: videoPath,
+        onProgress: (_, label) {
+          // Show live stage/progress in the player pill while the task keeps
+          // running after the tools sheet is dismissed.
+          if (_rt.isTaskRunning) _rt.taskStatus.value = label;
+        },
       );
-      if (!mounted) return;
       if (!res.success || res.data == null || res.data!.isEmpty) {
         final msg = res.error ?? 'No speech detected in this video.';
         final needsModel = msg.toLowerCase().contains('not downloaded');
-        // The SnackBar can outlive this sheet: capture the navigator now
-        // instead of using `context` from a possibly disposed state.
-        final navigator = needsModel
-            ? Navigator.of(context, rootNavigator: true)
-            : null;
         _toast(
           msg,
-          action: navigator == null
-              ? null
-              : SnackBarAction(
-                  label: 'Open',
-                  onPressed: () => navigator.push(
-                    MaterialPageRoute(builder: (_) => const SettingsScreen()),
-                  ),
-                ),
+          action: needsModel
+              ? SnackBarAction(label: 'Open', onPressed: _openAiSettings)
+              : null,
           ms: 2800,
         );
         return;
@@ -382,8 +509,10 @@ class _VideoPlayerAiToolsSheetState
       final segments = res.data!;
       _rt.cacheCaptions(videoPath, segments);
 
-      final tmpDir = await getTemporaryDirectory();
-      final subDir = Directory('${tmpDir.path}/video_player_subs');
+      final baseDir =
+          await getExternalStorageDirectory() ??
+          await getApplicationDocumentsDirectory();
+      final subDir = Directory('${baseDir.path}/SlideUp_Captions');
       if (!await subDir.exists()) await subDir.create(recursive: true);
       final srtPath =
           '${subDir.path}/auto_sub_${DateTime.now().microsecondsSinceEpoch}.srt';
@@ -401,31 +530,56 @@ class _VideoPlayerAiToolsSheetState
         }
       }
 
-      await ref.read(videoPlayerProvider.notifier).loadExternalSubtitle(srtPath);
-      if (!mounted) return;
-
-      HapticFeedback.mediumImpact();
-      final messenger = ScaffoldMessenger.of(context);
-      Navigator.pop(context);
-      messenger
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text('Subtitles loaded (${segments.length} lines)'),
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(milliseconds: 2200),
-          ),
-        );
+      // Only attach the subtitle if the user is still watching this video.
+      final stillOnSameVideo =
+          container.read(videoPlayerProvider).currentUrl == videoPath;
+      if (stillOnSameVideo) {
+        await container
+            .read(videoPlayerProvider.notifier)
+            .loadExternalSubtitle(srtPath);
+        HapticFeedback.mediumImpact();
+        _toast('Subtitles loaded (${segments.length} lines)', ms: 2200);
+      } else {
+        _toast('Subtitles ready (${segments.length} lines)', ms: 2200);
+      }
     } catch (e) {
       _toast('Subtitle generation failed: $e', ms: 2600);
     } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _status = null;
-        });
-      }
+      _rt.finishTask();
     }
+  }
+
+  // ── Tool 1b: Live Captions (streaming) ────────────────────────────────────
+  Future<void> _toggleLiveCaptions(bool value) async {
+    final service = StreamingCaptionService.instance;
+    HapticFeedback.selectionClick();
+    if (!value) {
+      await service.stop(flush: true);
+      return;
+    }
+    final videoPath = _localVideoPath();
+    if (videoPath == null) {
+      _toast('Live Captions work on local video files.');
+      return;
+    }
+    final container = _container;
+    final started = await service.start(
+      videoPath: videoPath,
+      position: () => container.read(videoPlayerProvider).position,
+      currentPath: () => container.read(videoPlayerProvider).currentUrl,
+      isPlaying: () => container.read(videoPlayerProvider).isPlaying,
+    );
+    // Model preparation can take a while; the sheet may have been dismissed.
+    if (!mounted) return;
+    if (!started) {
+      _toast(
+        'Streaming model not ready. Generating subtitles in the background…',
+        ms: 2600,
+      );
+      await _generateAutoSubtitles();
+      return;
+    }
+    _toast('Live captions ON (offline)', ms: 1800);
   }
 
   // ── Tool 2: Transcript Search ─────────────────────────────────────────────
@@ -446,10 +600,7 @@ class _VideoPlayerAiToolsSheetState
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       barrierColor: Colors.black26,
-      builder: (_) => _TranscriptSearchSheet(
-        segments: segs,
-        fmtTime: _fmtTime,
-      ),
+      builder: (_) => _TranscriptSearchSheet(segments: segs, fmtTime: _fmtTime),
     );
     if (picked != null && mounted) {
       await ref.read(videoPlayerProvider.notifier).seek(picked);
@@ -468,8 +619,7 @@ class _VideoPlayerAiToolsSheetState
       _toast('Generate Auto Subtitles first for Voice Readout.', ms: 2400);
       return;
     }
-    if (value &&
-        (TtsController.instance.currentModelPath?.isEmpty ?? true)) {
+    if (value && (TtsController.instance.currentModelPath?.isEmpty ?? true)) {
       _toast('Select/download a TTS voice model in Settings first.', ms: 2500);
       return;
     }
@@ -494,7 +644,7 @@ class _VideoPlayerAiToolsSheetState
     setState(() => _rt.dialogueBoost = value);
     _rt.dialogueNotifier.value = value;
     await _applyLiveAudioFilters();
-    _toast('Dialogue Boost ${value ? 'ON (140% gain)' : 'OFF'}');
+    _toast('Dialogue Gain ${value ? 'ON (volume up)' : 'OFF'}');
   }
 
   Future<void> _toggleNoiseReduction(bool value) async {
@@ -503,8 +653,8 @@ class _VideoPlayerAiToolsSheetState
     await _applyLiveAudioFilters();
     _toast(
       value
-          ? 'Soft Noise Trim ON (Android libmpv limits live FFmpeg af)'
-          : 'Noise Reduction OFF',
+          ? 'Soft Volume Trim ON (lowers playback volume)'
+          : 'Soft Volume Trim OFF',
       ms: 2400,
     );
   }
@@ -516,7 +666,9 @@ class _VideoPlayerAiToolsSheetState
         .toList();
     final statuses = <String, String?>{};
     for (final s in specs) {
-      statuses[s.id] = await AiModelManager.instance.getLocalPathIfDownloaded(s.id);
+      statuses[s.id] = await AiModelManager.instance.getLocalPathIfDownloaded(
+        s.id,
+      );
     }
     if (!mounted) return;
 
@@ -593,7 +745,10 @@ class _VideoPlayerAiToolsSheetState
                           ),
                           title: const Text(
                             'Off (Original)',
-                            style: TextStyle(color: Colors.white, fontSize: 12.5),
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12.5,
+                            ),
                           ),
                           trailing: _rt.activeUpscalerId == null
                               ? const Icon(
@@ -614,7 +769,9 @@ class _VideoPlayerAiToolsSheetState
                               dense: true,
                               leading: Icon(
                                 spec.icon,
-                                color: downloaded ? spec.accent : Colors.white38,
+                                color: downloaded
+                                    ? spec.accent
+                                    : Colors.white38,
                                 size: 18,
                               ),
                               title: Row(
@@ -638,10 +795,11 @@ class _VideoPlayerAiToolsSheetState
                                       vertical: 1.5,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: (isShader
-                                              ? const Color(0xFF06B6D4)
-                                              : Colors.orange)
-                                          .withValues(alpha: 0.18),
+                                      color:
+                                          (isShader
+                                                  ? const Color(0xFF06B6D4)
+                                                  : Colors.orange)
+                                              .withValues(alpha: 0.18),
                                       borderRadius: BorderRadius.circular(6),
                                     ),
                                     child: Text(
@@ -660,8 +818,8 @@ class _VideoPlayerAiToolsSheetState
                               subtitle: Text(
                                 downloaded
                                     ? (isShader
-                                        ? 'Ready for live mpv playback'
-                                        : 'Downloaded (for offline/snapshot use)')
+                                          ? 'Ready for live mpv playback'
+                                          : 'Downloaded (for offline/snapshot use)')
                                     : '${spec.estimatedSizeLabel} · Download in Settings',
                                 style: const TextStyle(
                                   color: Colors.white54,
@@ -713,9 +871,9 @@ class _VideoPlayerAiToolsSheetState
         'Download ${spec.title} in Settings → AI Models.',
         action: SnackBarAction(
           label: 'Open',
-          onPressed: () => Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const SettingsScreen()),
-          ),
+          onPressed: () => Navigator.of(
+            context,
+          ).push(MaterialPageRoute(builder: (_) => const SettingsScreen())),
         ),
         ms: 2800,
       );
@@ -723,8 +881,18 @@ class _VideoPlayerAiToolsSheetState
     }
 
     if (spec.fileName.endsWith('.glsl')) {
+      final ok = await ref
+          .read(videoPlayerProvider.notifier)
+          .setGlslShader(localPath);
+      if (!ok) {
+        setState(() => _rt.activeUpscalerId = null);
+        _toast(
+          'Live GPU shader is not supported by this device\'s video output.',
+          ms: 2800,
+        );
+        return;
+      }
       setState(() => _rt.activeUpscalerId = spec.id);
-      await ref.read(videoPlayerProvider.notifier).setGlslShader(localPath);
       _toast('Live GPU Upscaler ON: ${spec.title}');
     } else {
       _toast(
@@ -738,10 +906,16 @@ class _VideoPlayerAiToolsSheetState
     HapticFeedback.selectionClick();
     setState(() => _rt.enhanceQuality = value);
     _rt.enhanceNotifier.value = value;
-    final vf = value
-        ? 'lavfi=[unsharp=5:5:0.75:5:5:0.0,eq=contrast=1.08:saturation=1.12]'
-        : '';
-    await ref.read(videoPlayerProvider.notifier).setVideoFilter(vf);
+    final ok = await ref
+        .read(videoPlayerProvider.notifier)
+        .setVideoEnhance(value);
+    if (!ok && value) {
+      setState(() => _rt.enhanceQuality = false);
+      _rt.enhanceNotifier.value = false;
+      await ref.read(videoPlayerProvider.notifier).setVideoEnhance(false);
+      _toast('Enhance Quality is not supported by this video output.');
+      return;
+    }
     _toast('Enhance Quality ${value ? 'ON' : 'OFF'}');
   }
 
@@ -755,11 +929,14 @@ class _VideoPlayerAiToolsSheetState
     if (cached != null && maxSeconds == 0) return cached;
 
     final args = <String>[
-      '-i', videoPath,
+      '-i',
+      videoPath,
       if (maxSeconds > 0) ...['-t', '$maxSeconds'],
       '-vn',
-      '-af', 'silencedetect=noise=-32dB:d=1.2',
-      '-f', 'null',
+      '-af',
+      'silencedetect=noise=-32dB:d=1.2',
+      '-f',
+      'null',
       '-',
     ];
     final session = await FFmpegKit.executeWithArgumentsAsync(args);
@@ -806,60 +983,68 @@ class _VideoPlayerAiToolsSheetState
       _toast('Silence Skip OFF');
       return;
     }
-    final videoPath = _localVideoPath();
-    if (videoPath == null) {
-      _toast('Silence Skip works on local video files.');
-      return;
-    }
-    if (_busy) {
+    if (_rt.isScanningSilence) {
       // A scan is already running: tapping the tile again cancels it.
       _rt.cancelSilenceScan();
       _toast('Silence scan cancelled');
       return;
     }
-    HapticFeedback.selectionClick();
-    setState(() {
-      _busy = true;
-      _status = 'Scanning silent pauses...';
-    });
+    final videoPath = _localVideoPath();
+    if (videoPath == null) {
+      _toast('Silence Skip works on local video files.');
+      return;
+    }
+    final container = _container;
+    if (!_beginBackgroundTask('Scanning silent pauses...')) return;
     try {
       final gaps = await _detectSilences(videoPath);
-      if (!mounted) return;
       if (gaps == null) return; // Cancelled.
       if (gaps.isEmpty) {
         _toast('No long silent pauses found.');
         return;
       }
-      setState(() => _rt.silenceSkip = true);
-      _rt.startSilenceMonitor(_container, videoPath);
+      _rt.silenceSkip = true;
+      _rt.startSilenceMonitor(container, videoPath);
       _toast('Silence Skip ON (${gaps.length} pauses)');
     } catch (e) {
       _toast('Silence scan failed: $e');
     } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _status = null;
-        });
-      }
+      _rt.finishTask();
     }
   }
 
   // ── Tool 7: Auto Chapters ─────────────────────────────────────────────────
+  /// Shows the chapter picker on the root overlay. The AI tools sheet is
+  /// already dismissed while chapters are detected, so this must not depend
+  /// on the sheet's own [BuildContext].
+  Future<Duration?> _showChaptersPicker(
+    List<({Duration start, String title})> chapters,
+  ) {
+    final hostContext = rootNavigatorKey.currentState?.overlay?.context;
+    if (hostContext == null) return Future.value(null);
+    return showModalBottomSheet<Duration>(
+      context: hostContext,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black26,
+      builder: (_) => _ChaptersSheet(chapters: chapters, fmtTime: _fmtTime),
+    );
+  }
+
   Future<void> _openAutoChapters() async {
-    if (_busy) return;
+    if (_rt.isTaskRunning) {
+      _toast('Another AI task is already running.', ms: 2000);
+      return;
+    }
     final videoPath = _localVideoPath();
     if (videoPath == null) {
       _toast('Auto Chapters works on local video files.');
       return;
     }
-    HapticFeedback.selectionClick();
-    setState(() {
-      _busy = true;
-      _status = 'Detecting chapters...';
-    });
+    final container = _container;
+    if (!_beginBackgroundTask('Detecting chapters...')) return;
     try {
-      final total = ref.read(videoPlayerProvider).duration;
+      final total = container.read(videoPlayerProvider).duration;
       final chapters = <({Duration start, String title})>[
         (start: Duration.zero, title: 'Start'),
       ];
@@ -869,8 +1054,13 @@ class _VideoPlayerAiToolsSheetState
         for (final s in segs) {
           if (s.start - last >= const Duration(seconds: 25)) {
             final clean = s.text.trim();
-            final title = clean.length > 36 ? '${clean.substring(0, 36)}…' : clean;
-            chapters.add((start: s.start, title: title.isEmpty ? 'Section' : title));
+            final title = clean.length > 36
+                ? '${clean.substring(0, 36)}…'
+                : clean;
+            chapters.add((
+              start: s.start,
+              title: title.isEmpty ? 'Section' : title,
+            ));
             last = s.start;
           }
         }
@@ -893,50 +1083,37 @@ class _VideoPlayerAiToolsSheetState
           chapters.add((start: step * i, title: 'Part ${i + 1}'));
         }
       }
-      if (!mounted) return;
-      final picked = await showModalBottomSheet<Duration>(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-        barrierColor: Colors.black26,
-        builder: (_) => _ChaptersSheet(
-          chapters: chapters,
-          fmtTime: _fmtTime,
-        ),
-      );
-      if (picked != null && mounted) {
-        await ref.read(videoPlayerProvider.notifier).seek(picked);
-        if (mounted) Navigator.pop(context);
+      // The AI tools sheet auto-dismisses for background tasks; present the
+      // chapter picker over the root navigator instead of a disposed context.
+      final picked = await _showChaptersPicker(chapters);
+      if (picked != null) {
+        await container.read(videoPlayerProvider.notifier).seek(picked);
       }
     } catch (e) {
       _toast('Chapter detection failed: $e');
     } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _status = null;
-        });
-      }
+      _rt.finishTask();
     }
   }
 
   // ── Tool 8: Highlight Snapshot ────────────────────────────────────────────
   Future<void> _captureHighlightSnapshot() async {
-    if (_busy) return;
+    if (_rt.isTaskRunning) {
+      _toast('Another AI task is already running.', ms: 2000);
+      return;
+    }
     final videoPath = _localVideoPath();
     if (videoPath == null) {
       _toast('Snapshot works on local video files.');
       return;
     }
-    HapticFeedback.selectionClick();
-    setState(() {
-      _busy = true;
-      _status = 'Saving high-quality snapshot...';
-    });
+    final container = _container;
+    final pos = container.read(videoPlayerProvider).position;
+    if (!_beginBackgroundTask('Saving high-quality snapshot...')) return;
     try {
-      final pos = ref.read(videoPlayerProvider).position;
       final sec = (pos.inMilliseconds / 1000.0).toStringAsFixed(3);
-      final base = await DownloadLocationHelper.configuredDirectory() ??
+      final base =
+          await DownloadLocationHelper.configuredDirectory() ??
           await getExternalStorageDirectory() ??
           await getApplicationDocumentsDirectory();
       final dir = Directory('${base.path}/SlideUp_Snapshots');
@@ -946,10 +1123,14 @@ class _VideoPlayerAiToolsSheetState
 
       final session = await FFmpegKit.executeWithArguments([
         '-y',
-        '-ss', sec,
-        '-i', videoPath,
-        '-frames:v', '1',
-        '-q:v', '2',
+        '-ss',
+        sec,
+        '-i',
+        videoPath,
+        '-frames:v',
+        '1',
+        '-q:v',
+        '2',
         outPath,
       ]);
       final rc = await session.getReturnCode();
@@ -958,7 +1139,6 @@ class _VideoPlayerAiToolsSheetState
         // Make the saved file visible to the gallery / MediaStore.
         await SafService.instance.scanFile(outPath);
       }
-      if (!mounted) return;
       if (ok) {
         HapticFeedback.mediumImpact();
         _toast('Snapshot saved (${_fmtTime(pos)})', ms: 2200);
@@ -968,21 +1148,20 @@ class _VideoPlayerAiToolsSheetState
     } catch (e) {
       _toast('Snapshot error: $e');
     } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _status = null;
-        });
-      }
+      _rt.finishTask();
     }
   }
 
   // ── Tool 9: Skip Intro Detector ───────────────────────────────────────────
   Future<void> _toggleSkipIntro(bool value) async {
-    HapticFeedback.selectionClick();
     if (!value) {
+      HapticFeedback.selectionClick();
       setState(() => _rt.skipIntro = false);
       _toast('Skip Intro Detector OFF');
+      return;
+    }
+    if (_rt.isTaskRunning) {
+      _toast('Another AI task is already running.', ms: 2000);
       return;
     }
     final videoPath = _localVideoPath();
@@ -990,23 +1169,20 @@ class _VideoPlayerAiToolsSheetState
       _toast('Skip Intro works on local video files.');
       return;
     }
-    setState(() {
-      _rt.skipIntro = true;
-      _busy = true;
-      _status = 'Checking opening intro...';
-    });
+    final container = _container;
+    _rt.skipIntro = true;
+    if (!_beginBackgroundTask('Checking opening intro...')) {
+      _rt.skipIntro = false;
+      return;
+    }
     try {
       final gaps = await _detectSilences(videoPath, maxSeconds: 120);
-      if (!mounted) return;
       if (gaps == null) return; // Cancelled.
       final introEnd = gaps
           .where((g) => g.end >= const Duration(seconds: 8))
           .firstOrNull
           ?.end;
       if (introEnd != null) {
-        // The SnackBar can outlive this sheet: capture the container now
-        // instead of using `ref` from a possibly disposed state.
-        final container = _container;
         _toast(
           'Intro detected until ${_fmtTime(introEnd)}',
           action: SnackBarAction(
@@ -1018,29 +1194,19 @@ class _VideoPlayerAiToolsSheetState
           ms: 3500,
         );
       } else {
-        await ref.read(videoPlayerProvider.notifier).skipIntroFromPrompt();
+        await container
+            .read(videoPlayerProvider.notifier)
+            .skipIntroFromPrompt();
         _toast('Skip Intro active');
       }
     } catch (_) {
       _toast('Skip Intro active');
     } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _status = null;
-          // One-shot detector: don't leave the switch stuck ON.
-          _rt.skipIntro = false;
-        });
-      }
+      // One-shot detector: don't leave the switch stuck ON.
+      _rt.skipIntro = false;
+      _rt.finishTask();
+      if (mounted) setState(() {});
     }
-  }
-
-  @override
-  void dispose() {
-    // A silence scan started from this sheet has no consumer once the sheet
-    // is gone, so cancel it instead of letting FFmpeg keep working.
-    if (_busy) _rt.cancelSilenceScan();
-    super.dispose();
   }
 
   @override
@@ -1080,7 +1246,9 @@ class _VideoPlayerAiToolsSheetState
                       Container(
                         padding: const EdgeInsets.all(6),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF5B8CFF).withValues(alpha: 0.16),
+                          color: const Color(
+                            0xFF5B8CFF,
+                          ).withValues(alpha: 0.16),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: const Icon(
@@ -1126,121 +1294,147 @@ class _VideoPlayerAiToolsSheetState
                   ),
                 ),
                 const Divider(height: 1, color: Color(0x18FFFFFF)),
-                if (_busy) ...[
-                  const LinearProgressIndicator(minHeight: 2.5),
-                  if (_status != null)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 6, 14, 2),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          _status!,
-                          style: const TextStyle(
-                            color: Color(0xFF5B8CFF),
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
+                ValueListenableBuilder<String?>(
+                  valueListenable: _rt.taskStatus,
+                  builder: (context, status, _) {
+                    if (status == null) return const SizedBox.shrink();
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const LinearProgressIndicator(minHeight: 2.5),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 6, 14, 2),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              status,
+                              style: const TextStyle(
+                                color: Color(0xFF5B8CFF),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                    ),
-                ],
+                      ],
+                    );
+                  },
+                ),
                 Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                    children: [
-                      _sectionLabel('SUBTITLES & SPEECH'),
-                      _actionTile(
-                        icon: Icons.subtitles_outlined,
-                        accent: const Color(0xFF5B8CFF),
-                        title: 'Auto Subtitles',
-                        subtitle: 'Generate offline .srt captions',
-                        onTap: _generateAutoSubtitles,
-                      ),
-                      _actionTile(
-                        icon: Icons.manage_search_rounded,
-                        accent: const Color(0xFF38BDF8),
-                        title: 'Transcript Search',
-                        subtitle: 'Jump straight to any spoken word',
-                        onTap: _openTranscriptSearch,
-                      ),
-                      _toggleTile(
-                        icon: Icons.record_voice_over_outlined,
-                        accent: const Color(0xFF818CF8),
-                        title: 'Voice Readout (TTS)',
-                        subtitle: 'Read subtitles aloud offline',
-                        value: _rt.ttsReadout,
-                        onChanged: _toggleTtsReadout,
-                      ),
-                      const SizedBox(height: 8),
-                      _sectionLabel('SMART AUDIO'),
-                      _toggleTile(
-                        icon: Icons.graphic_eq_rounded,
-                        accent: const Color(0xFF10B981),
-                        title: 'Dialogue Boost',
-                        subtitle: 'Clearer voice, softer background',
-                        value: _rt.dialogueBoost,
-                        onChanged: _toggleDialogueBoost,
-                      ),
-                      _toggleTile(
-                        icon: Icons.noise_aware_rounded,
-                        accent: const Color(0xFF34D399),
-                        title: 'Noise Reduction',
-                        subtitle: 'Reduce fan & hiss noise',
-                        value: _rt.noiseReduction,
-                        onChanged: _toggleNoiseReduction,
-                      ),
-                      _toggleTile(
-                        icon: Icons.fast_forward_rounded,
-                        accent: const Color(0xFFF59E0B),
-                        title: 'Smart Silence Skip',
-                        subtitle: 'Auto-skip quiet pauses',
-                        value: _rt.silenceSkip,
-                        onChanged: _toggleSilenceSkip,
-                      ),
-                      const SizedBox(height: 8),
-                      _sectionLabel('SMART VIEWING'),
-                      _toggleTile(
-                        icon: Icons.hd_outlined,
-                        accent: const Color(0xFF06B6D4),
-                        title: 'Enhance Quality',
-                        subtitle: 'Live sharpness & color pop (real-time)',
-                        value: _rt.enhanceQuality,
-                        onChanged: _toggleEnhanceQuality,
-                      ),
-                      _actionTile(
-                        icon: Icons.auto_awesome_motion_rounded,
-                        accent: const Color(0xFF38BDF8),
-                        title: 'AI Upscaler Model',
-                        subtitle: _rt.activeUpscalerId == null
-                            ? 'FSRCNNX live shader & ONNX models'
-                            : (AiModelSpec.byId(_rt.activeUpscalerId!)?.title ??
-                                'Active'),
-                        onTap: _openUpscalerPicker,
-                      ),
-                      _actionTile(
-                        icon: Icons.view_timeline_outlined,
-                        accent: const Color(0xFFE040FB),
-                        title: 'Auto Chapters',
-                        subtitle: 'Detect topic timestamps automatically',
-                        onTap: _openAutoChapters,
-                      ),
-                      _actionTile(
-                        icon: Icons.camera_enhance_outlined,
-                        accent: const Color(0xFFFB7185),
-                        title: 'Highlight Snapshot',
-                        subtitle: 'Save best sharp frame from scene',
-                        onTap: _captureHighlightSnapshot,
-                      ),
-                      _toggleTile(
-                        icon: Icons.skip_next_rounded,
-                        accent: const Color(0xFFA78BFA),
-                        title: 'Skip Intro Detector',
-                        subtitle: 'Auto-detect intro segment',
-                        value: _rt.skipIntro,
-                        onChanged: _toggleSkipIntro,
-                      ),
-                    ],
+                  child: ValueListenableBuilder<String?>(
+                    valueListenable: _rt.taskStatus,
+                    builder: (context, _, __) => ListView(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                      children: [
+                        _sectionLabel('SUBTITLES & SPEECH'),
+                        _actionTile(
+                          icon: Icons.subtitles_outlined,
+                          accent: const Color(0xFF5B8CFF),
+                          title: 'Auto Subtitles',
+                          subtitle: 'Generate offline .srt captions',
+                          onTap: _generateAutoSubtitles,
+                        ),
+                        ValueListenableBuilder<bool>(
+                          valueListenable:
+                              StreamingCaptionService.instance.isRunning,
+                          builder: (context, running, _) => _toggleTile(
+                            icon: Icons.mic_rounded,
+                            accent: const Color(0xFFF59E0B),
+                            title: 'Live Captions',
+                            subtitle:
+                                'Real-time streaming captions while playing',
+                            value: running,
+                            onChanged: _toggleLiveCaptions,
+                          ),
+                        ),
+                        _actionTile(
+                          icon: Icons.manage_search_rounded,
+                          accent: const Color(0xFF38BDF8),
+                          title: 'Transcript Search',
+                          subtitle: 'Jump straight to any spoken word',
+                          onTap: _openTranscriptSearch,
+                        ),
+                        _toggleTile(
+                          icon: Icons.record_voice_over_outlined,
+                          accent: const Color(0xFF818CF8),
+                          title: 'Voice Readout (TTS)',
+                          subtitle: 'Read subtitles aloud offline',
+                          value: _rt.ttsReadout,
+                          onChanged: _toggleTtsReadout,
+                        ),
+                        const SizedBox(height: 8),
+                        _sectionLabel('SMART AUDIO'),
+                        _toggleTile(
+                          icon: Icons.graphic_eq_rounded,
+                          accent: const Color(0xFF10B981),
+                          title: 'Dialogue Gain',
+                          subtitle: 'Boost playback volume for quiet dialogue',
+                          value: _rt.dialogueBoost,
+                          onChanged: _toggleDialogueBoost,
+                        ),
+                        _toggleTile(
+                          icon: Icons.noise_aware_rounded,
+                          accent: const Color(0xFF34D399),
+                          title: 'Soft Volume Trim',
+                          subtitle: 'Lower playback volume to reduce loudness',
+                          value: _rt.noiseReduction,
+                          onChanged: _toggleNoiseReduction,
+                        ),
+                        _toggleTile(
+                          icon: Icons.fast_forward_rounded,
+                          accent: const Color(0xFFF59E0B),
+                          title: 'Smart Silence Skip',
+                          subtitle: 'Auto-skip quiet pauses',
+                          value: _rt.silenceSkip,
+                          onChanged: _toggleSilenceSkip,
+                        ),
+                        const SizedBox(height: 8),
+                        _sectionLabel('SMART VIEWING'),
+                        _toggleTile(
+                          icon: Icons.hd_outlined,
+                          accent: const Color(0xFF06B6D4),
+                          title: 'Enhance Quality',
+                          subtitle: 'Live sharpness & color pop (real-time)',
+                          value: _rt.enhanceQuality,
+                          onChanged: _toggleEnhanceQuality,
+                        ),
+                        _actionTile(
+                          icon: Icons.auto_awesome_motion_rounded,
+                          accent: const Color(0xFF38BDF8),
+                          title: 'AI Upscaler Model',
+                          subtitle: _rt.activeUpscalerId == null
+                              ? 'FSRCNNX live shader & ONNX models'
+                              : (AiModelSpec.byId(
+                                      _rt.activeUpscalerId!,
+                                    )?.title ??
+                                    'Active'),
+                          onTap: _openUpscalerPicker,
+                        ),
+                        _actionTile(
+                          icon: Icons.view_timeline_outlined,
+                          accent: const Color(0xFFE040FB),
+                          title: 'Auto Chapters',
+                          subtitle: 'Detect topic timestamps automatically',
+                          onTap: _openAutoChapters,
+                        ),
+                        _actionTile(
+                          icon: Icons.camera_enhance_outlined,
+                          accent: const Color(0xFFFB7185),
+                          title: 'Highlight Snapshot',
+                          subtitle: 'Save best sharp frame from scene',
+                          onTap: _captureHighlightSnapshot,
+                        ),
+                        _toggleTile(
+                          icon: Icons.skip_next_rounded,
+                          accent: const Color(0xFFA78BFA),
+                          title: 'Skip Intro Detector',
+                          subtitle: 'Auto-detect intro segment',
+                          value: _rt.skipIntro,
+                          onChanged: _toggleSkipIntro,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],
@@ -1252,17 +1446,17 @@ class _VideoPlayerAiToolsSheetState
   }
 
   Widget _sectionLabel(String text) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
-        child: Text(
-          text,
-          style: const TextStyle(
-            color: Colors.white38,
-            fontSize: 10,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.8,
-          ),
-        ),
-      );
+    padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
+    child: Text(
+      text,
+      style: const TextStyle(
+        color: Colors.white38,
+        fontSize: 10,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 0.8,
+      ),
+    ),
+  );
 
   Widget _actionTile({
     required IconData icon,
@@ -1348,46 +1542,43 @@ class _VideoPlayerAiToolsSheetState
   }
 
   Widget _iconBadge(IconData icon, Color accent) => Container(
-        width: 32,
-        height: 32,
-        decoration: BoxDecoration(
-          color: accent.withValues(alpha: 0.14),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Icon(icon, color: accent, size: 17),
-      );
+    width: 32,
+    height: 32,
+    decoration: BoxDecoration(
+      color: accent.withValues(alpha: 0.14),
+      borderRadius: BorderRadius.circular(8),
+    ),
+    child: Icon(icon, color: accent, size: 17),
+  );
 
   Widget _titleBlock(String title, String subtitle) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            title,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          Text(
-            subtitle,
-            style: const TextStyle(color: Colors.white54, fontSize: 10.5),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
-      );
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Text(
+        title,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+        ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      Text(
+        subtitle,
+        style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+    ],
+  );
 }
 
 class _TranscriptSearchSheet extends StatefulWidget {
   final List<CaptionSegment> segments;
   final String Function(Duration) fmtTime;
-  const _TranscriptSearchSheet({
-    required this.segments,
-    required this.fmtTime,
-  });
+  const _TranscriptSearchSheet({required this.segments, required this.fmtTime});
 
   @override
   State<_TranscriptSearchSheet> createState() => _TranscriptSearchSheetState();
@@ -1409,8 +1600,8 @@ class _TranscriptSearchSheetState extends State<_TranscriptSearchSheet> {
     final filtered = q.isEmpty
         ? widget.segments
         : widget.segments
-            .where((s) => s.text.toLowerCase().contains(q))
-            .toList();
+              .where((s) => s.text.toLowerCase().contains(q))
+              .toList();
     final h = MediaQuery.of(context).size.height * 0.56;
     return ClipRRect(
       borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
@@ -1431,8 +1622,11 @@ class _TranscriptSearchSheetState extends State<_TranscriptSearchSheet> {
                   padding: const EdgeInsets.fromLTRB(12, 10, 6, 6),
                   child: Row(
                     children: [
-                      const Icon(Icons.manage_search_rounded,
-                          color: Color(0xFF38BDF8), size: 18),
+                      const Icon(
+                        Icons.manage_search_rounded,
+                        color: Color(0xFF38BDF8),
+                        size: 18,
+                      ),
                       const SizedBox(width: 6),
                       const Expanded(
                         child: Text(
@@ -1445,8 +1639,11 @@ class _TranscriptSearchSheetState extends State<_TranscriptSearchSheet> {
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.close,
-                            color: Colors.white70, size: 18),
+                        icon: const Icon(
+                          Icons.close,
+                          color: Colors.white70,
+                          size: 18,
+                        ),
                         visualDensity: VisualDensity.compact,
                         onPressed: () => Navigator.pop(context),
                       ),
@@ -1473,7 +1670,10 @@ class _TranscriptSearchSheetState extends State<_TranscriptSearchSheet> {
                       ? const Center(
                           child: Text(
                             'No matching lines',
-                            style: TextStyle(color: Colors.white54, fontSize: 12),
+                            style: TextStyle(
+                              color: Colors.white54,
+                              fontSize: 12,
+                            ),
                           ),
                         )
                       : ListView.builder(
@@ -1543,8 +1743,11 @@ class _ChaptersSheet extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(12, 10, 6, 6),
                   child: Row(
                     children: [
-                      const Icon(Icons.view_timeline_outlined,
-                          color: Color(0xFFE040FB), size: 18),
+                      const Icon(
+                        Icons.view_timeline_outlined,
+                        color: Color(0xFFE040FB),
+                        size: 18,
+                      ),
                       const SizedBox(width: 6),
                       const Expanded(
                         child: Text(
@@ -1557,8 +1760,11 @@ class _ChaptersSheet extends StatelessWidget {
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.close,
-                            color: Colors.white70, size: 18),
+                        icon: const Icon(
+                          Icons.close,
+                          color: Colors.white70,
+                          size: 18,
+                        ),
                         visualDensity: VisualDensity.compact,
                         onPressed: () => Navigator.pop(context),
                       ),
