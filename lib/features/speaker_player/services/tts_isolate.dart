@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
@@ -15,6 +16,7 @@ enum TtsIsolateResponse {
   modelLoaded,
   modelLoadFailed,
   generationProgress,
+  generationChunk,
   generationSuccess,
   generationFailure,
 }
@@ -176,6 +178,8 @@ class _TtsIsolateHandler {
     String? onnxModel;
     String? tokens;
     String? dataDir;
+    int tokensScore = 0;
+    int dataScore = 0;
 
     if (await modelDir.exists()) {
       await for (final entity in modelDir.list(recursive: true)) {
@@ -186,23 +190,45 @@ class _TtsIsolateHandler {
               .toLowerCase();
           final ext = name.split('.').last;
 
-          if ((ext == 'onnx' || name.startsWith('onnx_')) &&
-              onnxModel == null) {
-            onnxModel = entity.path;
-          } else if ((name.contains('tokens') ||
-                  name.contains('token') ||
-                  ext == 'txt') &&
-              tokens == null) {
-            tokens = entity.path;
+          if (ext == 'onnx' || name.startsWith('onnx_')) {
+            // Prefer a full-precision model over quantized variants.
+            final quantized = name.contains('int8');
+            if (onnxModel == null ||
+                (quantized == false &&
+                    onnxModel.toLowerCase().contains('int8'))) {
+              onnxModel = entity.path;
+            }
+          } else {
+            // tokens.txt > any *token* file > other .txt files
+            final score = name == 'tokens.txt'
+                ? 3
+                : name.contains('token')
+                ? 2
+                : ext == 'txt'
+                ? 1
+                : 0;
+            if (score > tokensScore) {
+              tokensScore = score;
+              tokens = entity.path;
+            }
           }
         } else if (entity is Directory) {
           final name = entity.path
               .split(Platform.pathSeparator)
               .last
               .toLowerCase();
-          if (name.contains('espeak') ||
-              name.contains('data') ||
-              name.contains('lexicon')) {
+          // espeak-ng-data > other espeak dirs > lexicon dirs > generic data
+          final score = name == 'espeak-ng-data'
+              ? 4
+              : name.contains('espeak')
+              ? 3
+              : name.contains('lexicon')
+              ? 2
+              : name.contains('data')
+              ? 1
+              : 0;
+          if (score > dataScore) {
+            dataScore = score;
             dataDir = entity.path;
           }
         }
@@ -241,8 +267,11 @@ class _TtsIsolateHandler {
       // Split text into chunks to report progress and allow cancellation check if we implemented it
       // For now, we just chunk to replicate the logic but do it all in one go
       final chunks = _splitTextIntoChunks(request.text, maxChunkLength: 120);
-      final allSamples = <double>[];
+      // PCM16 is accumulated directly (~2 bytes/sample) instead of keeping
+      // every float sample and copying them again into a WAV at the end.
+      final pcmBuilder = BytesBuilder(copy: false);
       int sampleRate = 22050; // default
+      int totalSamples = 0;
 
       for (int i = 0; i < chunks.length; i++) {
         final chunk = chunks[i];
@@ -254,8 +283,19 @@ class _TtsIsolateHandler {
           speed: request.speed,
         );
 
-        allSamples.addAll(audio.samples);
+        final chunkPcm = _encodePcm16(audio.samples);
+        pcmBuilder.add(chunkPcm);
+        totalSamples += audio.samples.length;
         sampleRate = audio.sampleRate;
+
+        // Stream this chunk to the main isolate so playback can start while
+        // the rest of the text is still being synthesized.
+        sendPort.send({
+          'type': TtsIsolateResponse.generationChunk,
+          'requestId': request.id,
+          'audioData': _createWavFileFromPcm(chunkPcm, sampleRate),
+          'progress': (i + 1) / chunks.length,
+        });
 
         // Report progress
         final progress = (i + 1) / chunks.length;
@@ -266,17 +306,14 @@ class _TtsIsolateHandler {
         });
       }
 
-      if (allSamples.isEmpty) {
+      if (pcmBuilder.isEmpty) {
         throw Exception('No samples generated');
       }
 
       // Convert to WAV
-      final wavBytes = _createWavFile(
-        Float32List.fromList(allSamples),
-        sampleRate,
-      );
+      final wavBytes = _createWavFileFromPcm(pcmBuilder.takeBytes(), sampleRate);
 
-      final durationSeconds = allSamples.length / sampleRate;
+      final durationSeconds = totalSamples / sampleRate;
 
       sendPort.send({
         'type': TtsIsolateResponse.generationSuccess,
@@ -336,66 +373,71 @@ class _TtsIsolateHandler {
     return chunks.where((c) => c.trim().isNotEmpty).toList();
   }
 
-  Uint8List _createWavFile(Float32List samples, int sampleRate) {
+  Uint8List _encodePcm16(List<double> samples) {
+    final data = ByteData(samples.length * 2);
+    for (var i = 0; i < samples.length; i++) {
+      final sample = (samples[i].clamp(-1.0, 1.0) * 32767).round();
+      data.setInt16(i * 2, sample, Endian.little);
+    }
+    return data.buffer.asUint8List();
+  }
+
+  Uint8List _createWavFileFromPcm(Uint8List pcm, int sampleRate) {
     try {
-      final numChannels = 1;
-      final bitsPerSample = 16;
+      const numChannels = 1;
+      const bitsPerSample = 16;
       final byteRate = sampleRate * numChannels * bitsPerSample ~/ 8;
-      final blockAlign = numChannels * bitsPerSample ~/ 8;
-      final dataSize = samples.length * 2;
+      const blockAlign = numChannels * bitsPerSample ~/ 8;
+      final dataSize = pcm.length;
       final fileSize = 36 + dataSize;
 
-      final buffer = ByteData(44 + dataSize);
+      final header = ByteData(44);
       var offset = 0;
 
       // RIFF header
-      buffer.setUint8(offset++, 0x52); // R
-      buffer.setUint8(offset++, 0x49); // I
-      buffer.setUint8(offset++, 0x46); // F
-      buffer.setUint8(offset++, 0x46); // F
-      buffer.setUint32(offset, fileSize, Endian.little);
+      header.setUint8(offset++, 0x52); // R
+      header.setUint8(offset++, 0x49); // I
+      header.setUint8(offset++, 0x46); // F
+      header.setUint8(offset++, 0x46); // F
+      header.setUint32(offset, fileSize, Endian.little);
       offset += 4;
-      buffer.setUint8(offset++, 0x57); // W
-      buffer.setUint8(offset++, 0x41); // A
-      buffer.setUint8(offset++, 0x56); // V
-      buffer.setUint8(offset++, 0x45); // E
+      header.setUint8(offset++, 0x57); // W
+      header.setUint8(offset++, 0x41); // A
+      header.setUint8(offset++, 0x56); // V
+      header.setUint8(offset++, 0x45); // E
 
       // fmt chunk
-      buffer.setUint8(offset++, 0x66); // f
-      buffer.setUint8(offset++, 0x6D); // m
-      buffer.setUint8(offset++, 0x74); // t
-      buffer.setUint8(offset++, 0x20); // space
-      buffer.setUint32(offset, 16, Endian.little);
+      header.setUint8(offset++, 0x66); // f
+      header.setUint8(offset++, 0x6D); // m
+      header.setUint8(offset++, 0x74); // t
+      header.setUint8(offset++, 0x20); // space
+      header.setUint32(offset, 16, Endian.little);
       offset += 4;
-      buffer.setUint16(offset, 1, Endian.little); // PCM
+      header.setUint16(offset, 1, Endian.little); // PCM
       offset += 2;
-      buffer.setUint16(offset, numChannels, Endian.little);
+      header.setUint16(offset, numChannels, Endian.little);
       offset += 2;
-      buffer.setUint32(offset, sampleRate, Endian.little);
+      header.setUint32(offset, sampleRate, Endian.little);
       offset += 4;
-      buffer.setUint32(offset, byteRate, Endian.little);
+      header.setUint32(offset, byteRate, Endian.little);
       offset += 4;
-      buffer.setUint16(offset, blockAlign, Endian.little);
+      header.setUint16(offset, blockAlign, Endian.little);
       offset += 2;
-      buffer.setUint16(offset, bitsPerSample, Endian.little);
+      header.setUint16(offset, bitsPerSample, Endian.little);
       offset += 2;
 
       // data chunk
-      buffer.setUint8(offset++, 0x64); // d
-      buffer.setUint8(offset++, 0x61); // a
-      buffer.setUint8(offset++, 0x74); // t
-      buffer.setUint8(offset++, 0x61); // a
-      buffer.setUint32(offset, dataSize, Endian.little);
+      header.setUint8(offset++, 0x64); // d
+      header.setUint8(offset++, 0x61); // a
+      header.setUint8(offset++, 0x74); // t
+      header.setUint8(offset++, 0x61); // a
+      header.setUint32(offset, dataSize, Endian.little);
       offset += 4;
 
-      // Audio data
-      for (var i = 0; i < samples.length; i++) {
-        final sample = (samples[i].clamp(-1.0, 1.0) * 32767).round();
-        buffer.setInt16(offset, sample, Endian.little);
-        offset += 2;
-      }
-
-      return buffer.buffer.asUint8List();
+      final wav = Uint8List(44 + dataSize);
+      wav.setRange(0, 44, header.buffer.asUint8List());
+      wav.setRange(44, 44 + dataSize, pcm);
+      return wav;
     } catch (e) {
       debugPrint('[TtsIsolate] WAV creation error: $e');
       return Uint8List(0);
@@ -403,10 +445,14 @@ class _TtsIsolateHandler {
   }
 
   void _dispose() {
-    // Sherpa engines generally just need to be garbage collected or have simple dispose?
-    // The library doesn't seem to expose a dispose on OfflineTTS in dart bindings extensively,
-    // but looking at source code (if available) would confirm.
-    // For now we assume standard GC.
+    // Explicitly release the native engines; GC alone does not free them.
+    for (final engine in _engines.values) {
+      try {
+        engine.free();
+      } catch (e) {
+        debugPrint('[TtsIsolate] Engine free error: $e');
+      }
+    }
     _engines.clear();
   }
 }

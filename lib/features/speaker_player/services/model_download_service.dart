@@ -98,6 +98,7 @@ class ModelDownloadService {
         modelId: model.id,
         url: model.url,
         resumeFromBytes: model.downloadedBytes,
+        expectedChecksum: model.checksum,
         onProgress: (progress, received, total) {
           _updateProgress(model.id, progress, received, total);
         },
@@ -203,6 +204,7 @@ class ModelDownloadService {
       modelId: model.id,
       url: model.url,
       resumeFromBytes: model.downloadedBytes,
+      expectedChecksum: model.checksum,
       onProgress: (progress, received, total) {
         _updateProgress(model.id, progress, received, total);
       },
@@ -395,19 +397,39 @@ class ModelDownloadService {
     return totalSize;
   }
 
+  // Progress persistence throttling (Hive writes on every tick cause jank).
+  final Map<String, DateTime> _lastProgressPersistedAt = {};
+  final Map<String, double> _lastProgressPersistedValue = {};
+  static const Duration _progressPersistInterval = Duration(milliseconds: 500);
+
   void _updateProgress(
     String modelId,
     double progress,
     int received,
     int total,
   ) {
-    _repository.updateModelStatus(
-      modelId,
-      status: ModelDownloadStatus.downloading,
-      progress: progress,
-      downloadedBytes: received,
-      totalBytes: total,
-    );
+    // Persist at most every 500 ms / 1%, but always emit to the in-memory
+    // event stream so the UI stays smooth.
+    final now = DateTime.now();
+    final lastAt = _lastProgressPersistedAt[modelId];
+    final lastValue = _lastProgressPersistedValue[modelId] ?? 0.0;
+    final shouldPersist =
+        progress >= 1.0 ||
+        lastAt == null ||
+        now.difference(lastAt) >= _progressPersistInterval ||
+        (progress - lastValue).abs() >= 0.01;
+
+    if (shouldPersist) {
+      _lastProgressPersistedAt[modelId] = now;
+      _lastProgressPersistedValue[modelId] = progress;
+      _repository.updateModelStatus(
+        modelId,
+        status: ModelDownloadStatus.downloading,
+        progress: progress,
+        downloadedBytes: received,
+        totalBytes: total,
+      );
+    }
 
     _emitEvent(
       ModelDownloadEvent(
@@ -421,6 +443,8 @@ class ModelDownloadService {
   }
 
   void _updateStatus(String modelId, ModelDownloadStatus status) {
+    _lastProgressPersistedAt.remove(modelId);
+    _lastProgressPersistedValue.remove(modelId);
     _repository.updateModelStatus(modelId, status: status);
     _emitEvent(ModelDownloadEvent(modelId: modelId, status: status));
   }

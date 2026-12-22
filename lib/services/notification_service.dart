@@ -14,6 +14,27 @@ class NotificationService {
 
   bool _isInitialized = false;
 
+  /// The shared plugin instance (initialized once by [initialize]).
+  FlutterLocalNotificationsPlugin get notifications => _notifications;
+
+  /// Extra listeners that react to notification taps (e.g. audiobook queue).
+  static final List<void Function(NotificationResponse)> _responseListeners =
+      [];
+
+  static void registerResponseListener(
+    void Function(NotificationResponse) listener,
+  ) {
+    if (!_responseListeners.contains(listener)) {
+      _responseListeners.add(listener);
+    }
+  }
+
+  static void unregisterResponseListener(
+    void Function(NotificationResponse) listener,
+  ) {
+    _responseListeners.remove(listener);
+  }
+
   NotificationService._internal();
 
   factory NotificationService() {
@@ -77,6 +98,14 @@ class NotificationService {
         }
       }
       return;
+    }
+
+    for (final listener in List.of(_responseListeners)) {
+      try {
+        listener(response);
+      } catch (e) {
+        debugPrint('⚠️ Notification response listener error: $e');
+      }
     }
   }
 

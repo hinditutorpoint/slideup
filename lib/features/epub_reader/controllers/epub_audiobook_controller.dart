@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:audio_service/audio_service.dart';
 import '../models/epub_book.dart';
 import '../../speaker_player/tts_controller.dart';
 import '../../speaker_player/models/tts_request.dart';
@@ -8,6 +7,7 @@ import '../../speaker_player/services/language_detection_service.dart';
 import '../../speaker_player/services/model_download_service.dart';
 import '../../speaker_player/services/background_chapter_generator.dart';
 import '../../speaker_player/services/audiobook_audio_handler.dart';
+import '../../../services/audio_service.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // AUDIOBOOK STATUS
@@ -392,6 +392,11 @@ class EpubAudiobookController {
   AudiobookAudioHandler? _audioHandler;
   bool _isAudioServiceInitialized = false;
 
+  /// The single audio_service handler created at app startup. The audiobook
+  /// routes its notification through it instead of calling AudioService.init
+  /// a second time (which is not supported in one process).
+  final AudioPlayerHandler? _hostAudioHandler;
+
   EpubAudiobookController({
     required this.book,
     required this.bookId,
@@ -402,8 +407,10 @@ class EpubAudiobookController {
     this.onMessage,
     this.onStatusChanged,
     this.modelService,
+    AudioPlayerHandler? audioHandler,
     AudiobookSettings? settings,
-  }) : _settings = settings ?? const AudiobookSettings();
+  })  : _hostAudioHandler = audioHandler,
+        _settings = settings ?? const AudiobookSettings();
 
   // ═══════════════════════════════════════════════════════════════════════════
   // STATUS MANAGEMENT
@@ -651,49 +658,57 @@ class EpubAudiobookController {
     }
   }
 
-  /// ✅ Initialize Audio Service for background playback
+  /// ✅ Attach the audiobook to the single audio service created at startup
   Future<void> _initializeAudioService() async {
     if (_isAudioServiceInitialized) return;
 
-    try {
-      debugPrint('[EpubAudiobook] Initializing audio service...');
-
-      _audioHandler = await AudioService.init(
-        builder: () => AudiobookAudioHandler(
-          // ✅ These callbacks control the ACTUAL player via TtsController
-          onPlay: () async {
-            debugPrint('[AudioService] → Play');
-            resume(); // This calls TtsController.play()
-          },
-          onPause: () async {
-            debugPrint('[AudioService] → Pause');
-            pause(); // This calls TtsController.pause()
-          },
-          onStop: () async {
-            debugPrint('[AudioService] → Stop');
-            await stop();
-          },
-          onSkipToNext: () async {
-            debugPrint('[AudioService] → Next');
-            await _handleSkipToNext();
-          },
-          onSkipToPrevious: () async {
-            debugPrint('[AudioService] → Previous');
-            await _handleSkipToPrevious();
-          },
-          onSeek: (position) async {
-            debugPrint('[AudioService] → Seek: $position');
-            await TtsController.instance.seek(position);
-          },
-        ),
-        config: const AudioServiceConfig(
-          androidNotificationChannelId: 'com.slideup.mediaplayer',
-          androidNotificationChannelName: 'Audiobook Player',
-          androidShowNotificationBadge: true,
-          androidNotificationIcon: 'drawable/ic_notification',
-          androidStopForegroundOnPause: false,
-        ),
+    final host = _hostAudioHandler;
+    if (host == null) {
+      debugPrint(
+        '[EpubAudiobook] No audio handler available - '
+        'notification controls disabled',
       );
+      return;
+    }
+
+    try {
+      debugPrint('[EpubAudiobook] Attaching audiobook to audio service...');
+
+      _audioHandler = AudiobookAudioHandler(
+        host: host,
+        // ✅ These callbacks control the ACTUAL player via TtsController
+        onPlay: () async {
+          debugPrint('[AudioService] → Play');
+          resume(); // This calls TtsController.play()
+        },
+        onPause: () async {
+          debugPrint('[AudioService] → Pause');
+          pause(); // This calls TtsController.pause()
+        },
+        onStop: () async {
+          debugPrint('[AudioService] → Stop');
+          await stop();
+        },
+        onSkipToNext: () async {
+          debugPrint('[AudioService] → Next');
+          await _handleSkipToNext();
+        },
+        onSkipToPrevious: () async {
+          debugPrint('[AudioService] → Previous');
+          await _handleSkipToPrevious();
+        },
+        onSeek: (position) async {
+          debugPrint('[AudioService] → Seek: $position');
+          await TtsController.instance.seek(position);
+        },
+        onSetSpeed: (speed) async {
+          debugPrint('[AudioService] → Speed: $speed');
+          await TtsController.instance.setSpeed(speed);
+        },
+      );
+
+      // Route notification buttons to the audiobook while it is active
+      host.attachAudiobook(_audioHandler!);
 
       _isAudioServiceInitialized = true;
 
@@ -701,7 +716,7 @@ class EpubAudiobookController {
       TtsController.instance.registerAudioHandler(_audioHandler!);
 
       await _updateMediaInfo();
-      debugPrint('[EpubAudiobook] ✅ Audio service initialized');
+      debugPrint('[EpubAudiobook] ✅ Audio service attached');
     } catch (e, stack) {
       debugPrint('[EpubAudiobook] Audio service error: $e\n$stack');
       _isAudioServiceInitialized = false;
@@ -796,7 +811,7 @@ class EpubAudiobookController {
 
       if (_audioHandler != null) {
         _audioHandler!.setIdle();
-        await _audioHandler!.stop(); // ✅ Removes notification
+        _audioHandler!.clearNotification(); // ✅ Removes notification
       }
 
       _stopBackgroundGeneration();
@@ -1519,9 +1534,7 @@ class EpubAudiobookController {
       immediate: true,
     );
     TtsController.instance.pause();
-
-    // ✅ UPDATE NOTIFICATION
-    _audioHandler?.pause();
+    // Notification state is synced by TtsController from the player status.
   }
 
   void resume() {
@@ -1531,9 +1544,7 @@ class EpubAudiobookController {
       immediate: true,
     );
     TtsController.instance.play();
-
-    // ✅ UPDATE NOTIFICATION
-    _audioHandler?.play();
+    // Notification state is synced by TtsController from the player status.
   }
 
   void togglePlayPause() {
@@ -1838,6 +1849,7 @@ class EpubAudiobookController {
 
     // ✅ DISPOSE AUDIO HANDLER
     TtsController.instance.unregisterAudioHandler();
+    _hostAudioHandler?.detachAudiobook();
     _audioHandler?.dispose();
     _audioHandler = null;
     _isAudioServiceInitialized = false;

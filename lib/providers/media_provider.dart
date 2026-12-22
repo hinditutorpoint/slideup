@@ -65,6 +65,13 @@ class MediaNotifier extends Notifier<AsyncValue<void>> {
       await _db.clearMediaFiles();
       await _db.insertMediaFiles(mapped);
 
+      // FutureProviders cache their result; refresh them so a rescan shows
+      // up immediately in the library lists.
+      ref.invalidate(videosProvider);
+      ref.invalidate(audiosProvider);
+      ref.invalidate(documentsProvider);
+      ref.invalidate(recentFilesProvider);
+
       state = const AsyncValue.data(null);
     } catch (e, stack) {
       state = AsyncValue.error(e, stack);
@@ -171,10 +178,12 @@ class MediaNotifier extends Notifier<AsyncValue<void>> {
     if (matches.isEmpty) return;
     final recent = matches.first;
     await _db.deleteRecentFile(recent.id);
+    ref.invalidate(recentFilesProvider);
   }
 
   Future<void> clearRecent() async {
     await _db.clearRecentFiles();
+    ref.invalidate(recentFilesProvider);
   }
 }
 

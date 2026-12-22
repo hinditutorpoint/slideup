@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:equalizer_flutter/equalizer_flutter.dart';
-import 'dart:io';
 import 'dart:async';
 import 'package:share_plus/share_plus.dart';
 import '../models/media_file.dart';
@@ -16,9 +15,11 @@ import '../providers/playlist_provider.dart';
 import '../providers/download_providers.dart';
 import '../helpers/audio_playback_helper.dart';
 import '../helpers/format_helper.dart';
+import '../services/audio_service.dart';
 import '../services/database_service.dart';
 import '../core/constants/archive_constants.dart';
 import '../widgets/download_button.dart';
+import '../widgets/hlv_image.dart';
 import '../widgets/lyrics_view_widget.dart';
 
 class FullAudioPlayerScreen extends ConsumerStatefulWidget {
@@ -49,6 +50,8 @@ class _FullAudioPlayerScreenState extends ConsumerState<FullAudioPlayerScreen>
   String? _trackInfoPath;
   Future<AudioData?>? _trackInfoFuture;
   String? _savedPlaylistId;
+  StreamSubscription<PlaybackState>? _playbackStateSub;
+  StreamSubscription<MediaItem?>? _mediaItemSub;
 
   @override
   void initState() {
@@ -62,7 +65,7 @@ class _FullAudioPlayerScreenState extends ConsumerState<FullAudioPlayerScreen>
     // Listen to playback state for rotation & active media changes
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final audioHandler = ref.read(audioHandlerProvider);
-      audioHandler.playbackState.listen((state) {
+      _playbackStateSub = audioHandler.playbackState.listen((state) {
         if (mounted) {
           if (state.playing) {
             _rotationController.repeat();
@@ -72,7 +75,7 @@ class _FullAudioPlayerScreenState extends ConsumerState<FullAudioPlayerScreen>
         }
       });
 
-      audioHandler.mediaItem.listen((item) {
+      _mediaItemSub = audioHandler.mediaItem.listen((item) {
         if (mounted && item != null) {
           _loadFavoriteStatus(item.id);
         }
@@ -128,6 +131,8 @@ class _FullAudioPlayerScreenState extends ConsumerState<FullAudioPlayerScreen>
 
   @override
   void dispose() {
+    _playbackStateSub?.cancel();
+    _mediaItemSub?.cancel();
     _sleepTimer?.cancel();
     _rotationController.dispose();
     super.dispose();
@@ -198,7 +203,7 @@ class _FullAudioPlayerScreenState extends ConsumerState<FullAudioPlayerScreen>
     );
   }
 
-  Widget _buildPlayerView(dynamic audioHandler) {
+  Widget _buildPlayerView(AudioPlayerHandler audioHandler) {
     return StreamBuilder<MediaItem?>(
       stream: audioHandler.mediaItem,
       builder: (context, snapshot) {
@@ -323,8 +328,8 @@ class _FullAudioPlayerScreenState extends ConsumerState<FullAudioPlayerScreen>
           ),
           child: ClipOval(
             child: mediaItem?.artUri != null
-                ? Image.file(
-                    File(mediaItem!.artUri!.path),
+                ? HlvImage(
+                    filePath: mediaItem!.artUri!.path,
                     fit: BoxFit.cover,
                     errorBuilder: (context, error, stackTrace) =>
                         _buildDefaultArt(),
@@ -347,7 +352,7 @@ class _FullAudioPlayerScreenState extends ConsumerState<FullAudioPlayerScreen>
     );
   }
 
-  Widget _buildLyricsMiniBar(dynamic audioHandler) {
+  Widget _buildLyricsMiniBar(AudioPlayerHandler audioHandler) {
     if (_showLyrics && !_lyricsMinimized) return const SizedBox.shrink();
     final lyricsState = ref.watch(lyricsProvider);
     final data = lyricsState.data;
@@ -502,7 +507,9 @@ class _FullAudioPlayerScreenState extends ConsumerState<FullAudioPlayerScreen>
     return _trackInfoFuture!;
   }
 
-  Widget _buildProgressBar(dynamic audioHandler) {
+  double? _dragPosition;
+
+  Widget _buildProgressBar(AudioPlayerHandler audioHandler) {
     return StreamBuilder<Duration>(
       stream: audioHandler.positionStream,
       builder: (context, positionSnapshot) {
@@ -527,13 +534,24 @@ class _FullAudioPlayerScreenState extends ConsumerState<FullAudioPlayerScreen>
                       ),
                     ),
                     child: Slider(
-                      value: position.inMilliseconds.toDouble(),
+                      value: (_dragPosition ??
+                              position.inMilliseconds
+                                  .clamp(0, duration.inMilliseconds))
+                          .toDouble(),
                       min: 0,
-                      max: duration.inMilliseconds.toDouble(),
+                      max: duration.inMilliseconds > 0
+                          ? duration.inMilliseconds.toDouble()
+                          : 1,
                       onChanged: (value) {
+                        // Only update the thumb while dragging; seeking on
+                        // every tick floods the player.
+                        setState(() => _dragPosition = value);
+                      },
+                      onChangeEnd: (value) {
                         audioHandler.seek(
                           Duration(milliseconds: value.toInt()),
                         );
+                        setState(() => _dragPosition = null);
                       },
                     ),
                   ),
@@ -562,7 +580,7 @@ class _FullAudioPlayerScreenState extends ConsumerState<FullAudioPlayerScreen>
     );
   }
 
-  Widget _buildControls(dynamic audioHandler) {
+  Widget _buildControls(AudioPlayerHandler audioHandler) {
     return StreamBuilder<PlaybackState>(
       stream: audioHandler.playbackState,
       builder: (context, snapshot) {
@@ -649,7 +667,7 @@ class _FullAudioPlayerScreenState extends ConsumerState<FullAudioPlayerScreen>
     );
   }
 
-  Widget _buildAdditionalControls(dynamic audioHandler) {
+  Widget _buildAdditionalControls(AudioPlayerHandler audioHandler) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 32.0),
       child: Row(
@@ -909,9 +927,19 @@ class _FullAudioPlayerScreenState extends ConsumerState<FullAudioPlayerScreen>
                                           borderRadius: BorderRadius.circular(
                                             8,
                                           ),
-                                          child: Image.file(
-                                            File(item.artUri!.path),
+                                          child: HlvImage(
+                                            filePath: item.artUri!.path,
                                             fit: BoxFit.cover,
+                                            errorBuilder:
+                                                (context, error, stackTrace) =>
+                                                    Icon(
+                                                      Icons.music_note,
+                                                      color: isPlaying
+                                                          ? Theme.of(
+                                                              context,
+                                                            ).primaryColor
+                                                          : Colors.grey,
+                                                    ),
                                           ),
                                         )
                                       : Icon(
@@ -1078,12 +1106,15 @@ class _FullAudioPlayerScreenState extends ConsumerState<FullAudioPlayerScreen>
 
   void _shareQueueItem(MediaItem item) {
     final path = item.extras?['path'] as String?;
+    final text = 'Check out this song: ${item.title}';
     if (_itemUrl(item) != null) {
-      // ignore: deprecated_member_use
-      Share.share('Check out this song: ${item.title}\n$path');
+      SharePlus.instance.share(
+        ShareParams(text: path == null ? text : '$text\n$path'),
+      );
     } else if (path != null) {
-      // ignore: deprecated_member_use
-      Share.shareXFiles([XFile(path)], text: 'Check out this song: ${item.title}');
+      SharePlus.instance.share(
+        ShareParams(text: text, files: [XFile(path)]),
+      );
     }
   }
 
@@ -1265,10 +1296,12 @@ class _FullAudioPlayerScreenState extends ConsumerState<FullAudioPlayerScreen>
                   final path = mediaItem.extras?['path'] as String?;
                   if (path != null) {
                     try {
-                      // ignore: deprecated_member_use
-                      await Share.shareXFiles([
-                        XFile(path),
-                      ], text: 'Check out this song: ${mediaItem.title}');
+                      await SharePlus.instance.share(
+                        ShareParams(
+                          files: [XFile(path)],
+                          text: 'Check out this song: ${mediaItem.title}',
+                        ),
+                      );
                     } catch (e) {
                       debugPrint('Error sharing file: $e');
                       if (context.mounted) {

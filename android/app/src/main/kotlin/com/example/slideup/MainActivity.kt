@@ -18,11 +18,14 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.graphics.pdf.PdfRenderer
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
+import android.net.TrafficStats
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Log
@@ -48,6 +51,8 @@ class MainActivity : AudioServiceActivity() {
         private const val BACKGROUND_VIDEO_CHANNEL = "com.slideup.mediaplayer/background_video"
         private const val SAF_CHANNEL = "com.slideup.mediaplayer/saf"
         private const val PDF_THUMBNAIL_CHANNEL = "com.slideup.mediaplayer/pdf_thumbnail"
+        private const val NETWORK_STATS_CHANNEL = "com.slideup.mediaplayer/network_stats"
+        private const val MEDIA_METADATA_CHANNEL = "com.slideup.mediaplayer/media_metadata"
         private const val SAF_TREE_REQUEST = 4001
 
         private const val PIP_ACTION_BROADCAST = "com.slideup.mediaplayer.PIP_ACTION"
@@ -114,6 +119,8 @@ class MainActivity : AudioServiceActivity() {
         setupWallpaperChannel(flutterEngine)
         setupSafChannel(flutterEngine)
         setupPdfThumbnailChannel(flutterEngine)
+        setupNetworkStatsChannel(flutterEngine)
+        setupMediaMetadataChannel(flutterEngine)
         callbackHelper.configureFlutterEngine(flutterEngine)
 
         // Process launch intent
@@ -128,6 +135,25 @@ class MainActivity : AudioServiceActivity() {
                 Log.d(TAG, "🚀 Cold start with file: $path")
                 initialIntentPath = path
             }
+        }
+        consumeFileIntent(intent)
+    }
+
+    /**
+     * Strips the file payload from an intent once it has been handed to Flutter.
+     *
+     * Activity recreation (config change, process restart from recents) reuses
+     * the same launch intent; without this the app would reopen - and for
+     * media files even auto-play - the file again with no user action.
+     */
+    private fun consumeFileIntent(target: Intent?) {
+        if (target == null) return
+        if (target.action == Intent.ACTION_VIEW ||
+            target.action == Intent.ACTION_SEND ||
+            target.action == Intent.ACTION_SEND_MULTIPLE
+        ) {
+            target.setData(null)
+            target.removeExtra(Intent.EXTRA_STREAM)
         }
     }
 
@@ -320,6 +346,184 @@ class MainActivity : AudioServiceActivity() {
                     }.start()
                 }
                 else -> result.notImplemented()
+            }
+        }
+    }
+
+    /* ---------------- App Network Stats Channel ---------------- */
+
+    /**
+     * Reports SlideUp's own UID network traffic via TrafficStats (no extra
+     * permissions required). Returns cumulative bytes since boot/reset for
+     * this app's UID, so Flutter can derive per-second speed and session data.
+     */
+    private fun setupNetworkStatsChannel(flutterEngine: FlutterEngine) {
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            NETWORK_STATS_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getAppTraffic" -> {
+                    val uid = Process.myUid()
+                    val rx = TrafficStats.getUidRxBytes(uid)
+                    val tx = TrafficStats.getUidTxBytes(uid)
+                    if (rx < 0) {
+                        result.error(
+                            "UNSUPPORTED",
+                            "UID network statistics are unavailable on this device",
+                            null
+                        )
+                    } else {
+                        result.success(
+                            mapOf(
+                                "rx" to rx,
+                                "tx" to tx.coerceAtLeast(0)
+                            )
+                        )
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    /* ---------------- Media Metadata Channel ---------------- */
+
+    /**
+     * Reads audio/video container metadata via Android's built-in
+     * [MediaMetadataRetriever] on a worker thread, avoiding loading
+     * ffmpeg-kit-flutter just to probe ID3 tags and duration on playback.
+     *
+     * Returns an ffprobe-shaped map (`format` + `streams`) so existing Dart
+     * callers continue working unchanged.
+     */
+    private fun setupMediaMetadataChannel(flutterEngine: FlutterEngine) {
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            MEDIA_METADATA_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getMetadata" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrEmpty()) {
+                        result.success(emptyMap<String, Any>())
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        val metadata = extractMediaMetadata(path)
+                        runOnUiThread {
+                            result.success(metadata)
+                        }
+                    }.start()
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun extractMediaMetadata(path: String): Map<String, Any> {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            if (path.startsWith("http://", ignoreCase = true) ||
+                path.startsWith("https://", ignoreCase = true)
+            ) {
+                retriever.setDataSource(path, HashMap())
+            } else if (path.startsWith("content://", ignoreCase = true) ||
+                path.startsWith("file://", ignoreCase = true)
+            ) {
+                retriever.setDataSource(this, Uri.parse(path))
+            } else {
+                retriever.setDataSource(path)
+            }
+
+            fun key(k: Int): String? =
+                retriever.extractMetadata(k)?.trim()?.takeIf { it.isNotEmpty() }
+
+            val tags = mutableMapOf<String, String>()
+            key(MediaMetadataRetriever.METADATA_KEY_TITLE)?.let { tags["title"] = it }
+            key(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.let { tags["artist"] = it }
+            key(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.let { tags["album"] = it }
+            key(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.let { tags["album_artist"] = it }
+            key(MediaMetadataRetriever.METADATA_KEY_GENRE)?.let { tags["genre"] = it }
+            key(MediaMetadataRetriever.METADATA_KEY_COMPOSER)?.let { tags["composer"] = it }
+            key(MediaMetadataRetriever.METADATA_KEY_WRITER)?.let { tags["writer"] = it }
+            key(MediaMetadataRetriever.METADATA_KEY_AUTHOR)?.let { tags["author"] = it }
+            key(MediaMetadataRetriever.METADATA_KEY_YEAR)?.let { tags["date"] = it }
+            key(MediaMetadataRetriever.METADATA_KEY_DATE)?.let {
+                if (!tags.containsKey("date")) tags["date"] = it
+            }
+            key(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)?.let { tags["track"] = it }
+            key(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)?.let { tags["disc"] = it }
+            key(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)?.let { tags["mime"] = it }
+            key(MediaMetadataRetriever.METADATA_KEY_COMPILATION)?.let { tags["compilation"] = it }
+
+            val format = mutableMapOf<String, Any>()
+            key(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.let { ms ->
+                if (ms > 0L) {
+                    format["duration"] = (ms / 1000.0).toString()
+                }
+            }
+            key(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.let { format["bit_rate"] = it }
+            if (!path.startsWith("http", ignoreCase = true) &&
+                !path.startsWith("content://", ignoreCase = true)
+            ) {
+                val localPath = if (path.startsWith("file://", ignoreCase = true)) {
+                    Uri.parse(path).path ?: path
+                } else {
+                    path
+                }
+                val file = File(localPath)
+                if (file.exists()) {
+                    format["size"] = file.length().toString()
+                }
+            }
+            if (tags.isNotEmpty()) {
+                format["tags"] = tags
+            }
+
+            val streams = mutableListOf<Map<String, Any>>()
+            val hasAudio = key(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+            val hasVideo = key(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes"
+            val sampleRate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                key(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)
+            } else {
+                null
+            }
+            if (hasAudio || (!hasVideo && key(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)?.startsWith("audio/") == true)) {
+                val audioStream = mutableMapOf<String, Any>("codec_type" to "audio")
+                sampleRate?.let { audioStream["sample_rate"] = it }
+                streams.add(audioStream)
+            }
+            if (hasVideo) {
+                val videoStream = mutableMapOf<String, Any>("codec_type" to "video")
+                key(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()?.let {
+                    videoStream["width"] = it
+                }
+                key(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()?.let {
+                    videoStream["height"] = it
+                }
+                streams.add(videoStream)
+            }
+            if (retriever.embeddedPicture != null) {
+                streams.add(
+                    mapOf(
+                        "codec_type" to "video",
+                        "disposition" to mapOf("attached_pic" to 1)
+                    )
+                )
+            }
+
+            mapOf(
+                "format" to format,
+                "streams" to streams
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "MediaMetadataRetriever failed for $path", e)
+            emptyMap()
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
             }
         }
     }
@@ -746,6 +950,7 @@ class MainActivity : AudioServiceActivity() {
             Log.d(TAG, "📦 Storing as pending intent (stream not connected)")
             pendingIntentPath = path
         }
+        consumeFileIntent(intent)
     }
 
     override fun onResume() {

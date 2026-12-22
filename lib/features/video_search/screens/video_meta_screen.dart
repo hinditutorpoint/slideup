@@ -332,7 +332,7 @@ class _VideoMetaScreenState extends ConsumerState<VideoMetaScreen>
                       width: 120,
                       height: 90,
                       fit: BoxFit.cover,
-                      placeholder: (_, __) => Container(
+                      placeholder: (_, _) => Container(
                         width: 120,
                         height: 90,
                         color: colorScheme.surfaceContainerHighest,
@@ -340,7 +340,7 @@ class _VideoMetaScreenState extends ConsumerState<VideoMetaScreen>
                           child: CircularProgressIndicator(strokeWidth: 2),
                         ),
                       ),
-                      errorWidget: (_, __, ___) => Container(
+                      errorWidget: (_, _, _) => Container(
                         width: 120,
                         height: 90,
                         color: colorScheme.surfaceContainerHighest,
@@ -1079,10 +1079,10 @@ class _FullScreenImageViewer extends StatelessWidget {
           child: CachedNetworkImage(
             imageUrl: imageUrl,
             fit: BoxFit.contain,
-            placeholder: (_, __) => const Center(
+            placeholder: (_, _) => const Center(
               child: CircularProgressIndicator(color: Colors.white),
             ),
-            errorWidget: (_, __, ___) => const Center(
+            errorWidget: (_, _, _) => const Center(
               child: Icon(Icons.error_outline, size: 64, color: Colors.white54),
             ),
           ),

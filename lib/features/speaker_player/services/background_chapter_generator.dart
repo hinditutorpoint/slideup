@@ -3,11 +3,14 @@ import 'dart:async';
 import 'dart:collection';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import '../../../services/notification_service.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:audio_session/audio_session.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../tts_controller.dart';
+import 'audiobook_foreground_service.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // GENERATION JOB
@@ -20,7 +23,7 @@ class GenerationJob {
   final String bookId;
   final int chapterIndex;
   final String chapterTitle;
-  final String text;
+  String text;
   final bool isSilent;
 
   JobStatus status;
@@ -44,6 +47,12 @@ class GenerationJob {
     this.audioPath,
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
+
+  /// Drops the chapter text once the job is finished so long books do not
+  /// keep every chapter in memory for the whole session.
+  void releaseText() {
+    text = '';
+  }
 
   Duration? get duration {
     if (startedAt == null || completedAt == null) return null;
@@ -104,8 +113,8 @@ class BackgroundChapterGenerator {
   bool _isPaused = false;
   bool _isDisposed = false;
 
-  final FlutterLocalNotificationsPlugin _notifications =
-      FlutterLocalNotificationsPlugin();
+  FlutterLocalNotificationsPlugin get _notifications =>
+      NotificationService().notifications;
   bool _notificationsInitialized = false;
 
   final _jobStatusController = StreamController<GenerationJob>.broadcast();
@@ -137,25 +146,11 @@ class BackgroundChapterGenerator {
     if (_notificationsInitialized) return;
 
     try {
-      const androidSettings = AndroidInitializationSettings(
-        '@drawable/ic_notification',
-      );
-
-      const iosSettings = DarwinInitializationSettings(
-        requestAlertPermission: false,
-        requestBadgePermission: false,
-        requestSoundPermission: false,
-      );
-
-      const initSettings = InitializationSettings(
-        android: androidSettings,
-        iOS: iosSettings,
-      );
-
-      await _notifications.initialize(
-        initSettings,
-        onDidReceiveNotificationResponse: _onNotificationTap,
-      );
+      // Reuse the single app-wide notification plugin instance instead of
+      // initializing a second one (a second initialize() would overwrite the
+      // tap callback registered by NotificationService).
+      await NotificationService().initialize();
+      NotificationService.registerResponseListener(_onNotificationTap);
 
       _notificationsInitialized = true;
       debugPrint('✓ Notification service initialized');
@@ -362,10 +357,23 @@ class BackgroundChapterGenerator {
         return;
       }
 
-      await _startSilentAudio();
-
+      // Claim the processing flag before the first await so two rapid
+      // addJob calls cannot start two processing loops.
       _isProcessing = true;
       _emitQueueStatus();
+
+      // Keep the CPU awake while chapters are synthesized in the background;
+      // without this the device may sleep mid-generation.
+      await WakelockPlus.enable();
+
+      // A wakelock alone does not stop Android from killing a backgrounded
+      // process - a foreground service does. Best effort: another feature
+      // may already own the notification.
+      await AudiobookForegroundService.instance.start(
+        text: 'Preparing ${_jobQueue.length} chapters…',
+      );
+
+      await _startSilentAudio();
 
       _showQueueNotification();
 
@@ -387,6 +395,7 @@ class BackgroundChapterGenerator {
         _emitQueueStatus();
 
         _showQueueNotification();
+        _updateForegroundNotification();
 
         try {
           debugPrint('[BgGenerator] 📝 Processing: Ch.${job.chapterIndex + 1}');
@@ -414,6 +423,7 @@ class BackgroundChapterGenerator {
                 .where((e) => e.pageNumber == job.chapterIndex)
                 .firstOrNull;
             job.audioPath = entry?.filePath;
+            job.releaseText();
 
             _showQueueNotification();
 
@@ -444,11 +454,15 @@ class BackgroundChapterGenerator {
 
               if (currentPercent != lastPercent) {
                 _showProgressNotification(job);
+                _updateForegroundNotification();
               }
             },
           );
 
-          if (_isDisposed || job.status == JobStatus.cancelled) continue;
+          if (_isDisposed || job.status == JobStatus.cancelled) {
+            job.releaseText();
+            continue;
+          }
 
           if (audioPath != null) {
             job.status = JobStatus.completed;
@@ -458,6 +472,7 @@ class BackgroundChapterGenerator {
 
             _emitJobStatus(job);
             _showCompletionNotification(job);
+            job.releaseText();
 
             debugPrint(
               '[BgGenerator] ✓ Ch.${job.chapterIndex + 1} done in ${job.duration?.inSeconds}s',
@@ -474,15 +489,19 @@ class BackgroundChapterGenerator {
 
           _emitJobStatus(job);
           _showErrorNotification(job);
+          job.releaseText();
         }
 
         _emitQueueStatus();
         _showQueueNotification();
+        _updateForegroundNotification();
 
         await Future.delayed(const Duration(milliseconds: 500));
       }
 
       await _stopSilentAudio();
+      await WakelockPlus.disable();
+      await AudiobookForegroundService.instance.stop();
 
       _currentJob = null;
       _isProcessing = false;
@@ -498,6 +517,10 @@ class BackgroundChapterGenerator {
     } catch (e) {
       debugPrint('[BgGenerator] Error: $e');
       _isProcessing = false;
+      _emitQueueStatus();
+      await _stopSilentAudio();
+      await WakelockPlus.disable();
+      await AudiobookForegroundService.instance.stop();
     }
   }
 
@@ -771,6 +794,8 @@ class BackgroundChapterGenerator {
     _currentJob = null;
     _isProcessing = false;
 
+    unawaited(AudiobookForegroundService.instance.stop());
+
     _emitQueueStatus();
     debugPrint('[BgGenerator] All jobs cancelled');
   }
@@ -811,6 +836,23 @@ class BackgroundChapterGenerator {
         ),
       );
     }
+  }
+
+  /// Mirrors queue progress into the foreground-service notification so the
+  /// user sees which chapter is generating while the app is backgrounded.
+  void _updateForegroundNotification() {
+    final job = _currentJob;
+    final completed = completedCount;
+    final total = _allJobs.length;
+
+    final title = job != null
+        ? 'Ch.${job.chapterIndex + 1}: ${job.chapterTitle}'
+        : 'Audiobook generation';
+    final text = job != null
+        ? '${(job.progress * 100).round()}% • $completed/$total chapters ready'
+        : '$completed/$total chapters ready';
+
+    unawaited(AudiobookForegroundService.instance.update(title, text));
   }
 
   // ═══════════════════════════════════════════════════════════════════════════

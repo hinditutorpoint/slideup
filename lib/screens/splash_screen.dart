@@ -133,8 +133,8 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
             context,
             PageRouteBuilder(
               transitionDuration: const Duration(milliseconds: 450),
-              pageBuilder: (_, __, ___) => const MainScreen(),
-              transitionsBuilder: (_, animation, __, child) {
+              pageBuilder: (_, _, _) => const MainScreen(),
+              transitionsBuilder: (_, animation, _, child) {
                 return FadeTransition(opacity: animation, child: child);
               },
             ),

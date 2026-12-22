@@ -18,8 +18,8 @@ class ModelArchiveExtractor {
 
   static const Map<String, String> _extractDirs = {
     'auto_captions_whisper_multi': 'whisper_tiny_multi',
-    'auto_captions_whisper_tiny': 'whisper_tiny_en',
     'auto_captions_streaming': 'streaming_caption',
+    'auto_captions_streaming_multi': 'streaming_caption_multi',
     'auto_punctuation_en': 'online_punct_en',
     'sound_events_ced_tiny': 'ced_tiny',
   };
@@ -116,6 +116,18 @@ class ModelArchiveExtractor {
     return null;
   }
 
+  static Future<({String model, String tokens})?>
+  ensureDolphinExtractedIsolated({
+    required String archivePath,
+    required String extractDir,
+  }) async {
+    final out = await _runArchiveOp(<Object?>[5, archivePath, extractDir]);
+    if (out is List && out.length == 2) {
+      return (model: out[0] as String, tokens: out[1] as String);
+    }
+    return null;
+  }
+
   /// True when the archive was already fully extracted into its cache folder.
   static bool isPrepared({
     required String modelId,
@@ -138,7 +150,6 @@ class ModelArchiveExtractor {
     final extractDir = p.join(modelsDirPath, dirName);
     switch (modelId) {
       case 'auto_captions_whisper_multi':
-      case 'auto_captions_whisper_tiny':
         return ensureWhisperExtracted(
               archivePath: archivePath,
               extractDir: extractDir,
@@ -152,6 +163,12 @@ class ModelArchiveExtractor {
             null;
       case 'auto_captions_streaming':
         return ensureStreamingExtracted(
+              archivePath: archivePath,
+              extractDir: extractDir,
+            ) !=
+            null;
+      case 'auto_captions_streaming_multi':
+        return ensureDolphinExtracted(
               archivePath: archivePath,
               extractDir: extractDir,
             ) !=
@@ -386,6 +403,44 @@ class ModelArchiveExtractor {
     if (found != null) _markPrepared(extractDir);
     return found;
   }
+
+  /// Locates the Dolphin CTC single-file model + tokens inside [extractDir],
+  /// preferring the INT8 quantized ONNX when both variants are present.
+  static ({String model, String tokens})? findDolphinFiles(String extractDir) {
+    final dir = Directory(extractDir);
+    if (!dir.existsSync()) return null;
+    String? model;
+    String? tokens;
+    for (final entity in dir.listSync(recursive: true)) {
+      if (entity is! File) continue;
+      final name = entity.path.toLowerCase();
+      if (name.endsWith('tokens.txt')) {
+        tokens = entity.path;
+        continue;
+      }
+      if (!name.endsWith('.onnx') || !name.contains('dolphin')) continue;
+      if (name.endsWith('.int8.onnx') || model == null) model = entity.path;
+    }
+    if (model != null && tokens != null) {
+      return (model: model, tokens: tokens);
+    }
+    return null;
+  }
+
+  static ({String model, String tokens})? ensureDolphinExtracted({
+    required String archivePath,
+    required String extractDir,
+  }) {
+    final existing = findDolphinFiles(extractDir);
+    if (existing != null) {
+      _markPrepared(extractDir);
+      return existing;
+    }
+    extractTarBz2(archivePath, extractDir);
+    final found = findDolphinFiles(extractDir);
+    if (found != null) _markPrepared(extractDir);
+    return found;
+  }
 }
 
 Future<Object?> _runArchiveOp(List<Object?> payload) async {
@@ -447,6 +502,12 @@ void _archiveIsolateEntry(List<Object?> args) {
         out = r == null
             ? null
             : <Object?>[r.encoder, r.decoder, r.joiner, r.tokens];
+      case 5:
+        final r = ModelArchiveExtractor.ensureDolphinExtracted(
+          archivePath: args[2] as String,
+          extractDir: args[3] as String,
+        );
+        out = r == null ? null : <Object?>[r.model, r.tokens];
     }
     Isolate.exit(port, <Object?>[true, out]);
   } catch (e) {

@@ -995,7 +995,7 @@ class _PdfPagesWidgetState extends ConsumerState<PdfPagesWidget> {
                       fit: BoxFit.cover,
                       width: double.infinity,
                       height: double.infinity,
-                      errorBuilder: (_, __, ___) =>
+                      errorBuilder: (_, _, _) =>
                           _buildPagePlaceholder(pageNum),
                     )
                   : _buildPagePlaceholder(pageNum),
@@ -1176,7 +1176,7 @@ class _PdfPagesWidgetState extends ConsumerState<PdfPagesWidget> {
                   child: Image.file(
                     File(page.filePath),
                     fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => Center(
+                    errorBuilder: (_, _, _) => Center(
                       child: Text(
                         '$pageNum',
                         style: const TextStyle(fontWeight: FontWeight.bold),

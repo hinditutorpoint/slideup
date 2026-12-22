@@ -247,7 +247,7 @@ class _TextSheetState extends ConsumerState<TextSheet> {
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     itemCount: ReelTextPreset.all.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
                     itemBuilder: (_, i) {
                       final p = ReelTextPreset.all[i];
                       final isSel = selectedPresetId == p.id;

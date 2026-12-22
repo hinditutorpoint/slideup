@@ -395,7 +395,7 @@ class _AssetChooserSheetState extends State<_AssetChooserSheet> {
                     child: Image.asset(
                       asset,
                       fit: BoxFit.contain,
-                      errorBuilder: (_, __, ___) => const Icon(
+                      errorBuilder: (_, _, _) => const Icon(
                         Icons.broken_image_outlined,
                         size: 18,
                         color: Colors.white24,
@@ -546,7 +546,7 @@ Future<String?> showLocalStickersSheet(BuildContext context) {
                     child: Image.asset(
                       asset,
                       fit: BoxFit.contain,
-                      errorBuilder: (_, __, ___) => const Icon(
+                      errorBuilder: (_, _, _) => const Icon(
                         Icons.broken_image_outlined,
                         size: 16,
                         color: Colors.white24,
@@ -775,7 +775,7 @@ class _CompactPixabayVideoSheetState extends State<_CompactPixabayVideoSheet> {
                               Image.network(
                                 v.thumbnailUrl,
                                 fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) =>
+                                errorBuilder: (_, _, _) =>
                                     Container(color: Colors.white10),
                               ),
                               if (dl)
@@ -1048,13 +1048,13 @@ class _CompactPixabayStickerSheetState
                                   ? Image.file(
                                       File(local),
                                       fit: BoxFit.cover,
-                                      errorBuilder: (_, __, ___) =>
+                                      errorBuilder: (_, _, _) =>
                                           Container(color: Colors.white10),
                                     )
                                   : Image.network(
                                       img.thumbnailUrl,
                                       fit: BoxFit.cover,
-                                      errorBuilder: (_, __, ___) =>
+                                      errorBuilder: (_, _, _) =>
                                           Container(color: Colors.white10),
                                     ),
                               if (dl)

@@ -704,7 +704,7 @@ class _SettingsTabState extends ConsumerState<SettingsTab>
                 ),
               ],
             ),
-            error: (_, __) => Text(
+            error: (_, _) => Text(
               'Failed to load cache info',
               style: TextStyle(color: Colors.red.withValues(alpha: 0.7)),
             ),

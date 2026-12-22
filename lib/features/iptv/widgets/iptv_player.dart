@@ -354,7 +354,7 @@ class _IptvPlayerState extends State<IptvPlayer> with WidgetsBindingObserver {
                       ? Image.network(
                           logo,
                           fit: BoxFit.contain,
-                          errorBuilder: (_, __, ___) =>
+                          errorBuilder: (_, _, _) =>
                               _logoFallback(context, colorScheme),
                         )
                       : _logoFallback(context, colorScheme),

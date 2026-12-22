@@ -1,15 +1,39 @@
 import 'dart:convert';
-import 'dart:typed_data';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:ffmpeg_kit_flutter_new/ffprobe_kit.dart';
 import 'thumbnail_service.dart';
 
 class MediaMetadataService {
   MediaMetadataService._(); // no instance
 
+  static const MethodChannel _androidMetadataChannel = MethodChannel(
+    'com.slideup.mediaplayer/media_metadata',
+  );
+
   // -------------------------------
   // Public API
   // -------------------------------
   static Future<Map<String, dynamic>> getMediaMetadata(String path) async {
+    if (Platform.isAndroid) {
+      try {
+        final result = await _androidMetadataChannel.invokeMethod<dynamic>(
+          'getMetadata',
+          {'path': path},
+        );
+        if (result is Map) {
+          return _deepConvertMap(result);
+        }
+      } catch (e) {
+        debugPrint('⚠️ Native metadata probe failed for $path: $e');
+      }
+      // Do not fall back to FFprobeKit on Android: initializing
+      // ffmpeg-kit-flutter crashes the process on affected devices and is
+      // unnecessary for audio/video tag and duration lookup.
+      return {};
+    }
+
     try {
       // Escape the path for the shell command: ffprobe is invoked via a
       // single string, so embedded double-quotes/backslashes would break
@@ -29,6 +53,23 @@ class MediaMetadataService {
     } catch (_) {
       return {};
     }
+  }
+
+  static Map<String, dynamic> _deepConvertMap(Map<dynamic, dynamic> input) {
+    final result = <String, dynamic>{};
+    for (final entry in input.entries) {
+      final value = entry.value;
+      if (value is Map) {
+        result[entry.key.toString()] = _deepConvertMap(value);
+      } else if (value is List) {
+        result[entry.key.toString()] = value
+            .map((item) => item is Map ? _deepConvertMap(item) : item)
+            .toList();
+      } else {
+        result[entry.key.toString()] = value;
+      }
+    }
+    return result;
   }
 
   // -------------------------------
@@ -245,6 +286,19 @@ class MediaMetadataService {
       }
     }
     return null;
+  }
+
+  /// Whether [meta] (an ffprobe result) contains an embedded cover image.
+  static bool hasAttachedArtwork(Map<String, dynamic> meta) {
+    final streams = meta['streams'];
+    if (streams is! List) return false;
+    for (final s in streams) {
+      if (s is Map && s['disposition'] is Map) {
+        final disposition = s['disposition'] as Map;
+        if (disposition['attached_pic'] == 1) return true;
+      }
+    }
+    return false;
   }
 
   static Uint8List? getAlbumArt(Map<String, dynamic> meta) {

@@ -254,7 +254,7 @@ class _VideoEditorSheetState extends ConsumerState<VideoEditorSheet>
                 child: Image.memory(
                   _previewFrame!,
                   fit: BoxFit.contain,
-                  errorBuilder: (_, __, ___) => _buildPreviewPlaceholder(),
+                  errorBuilder: (_, _, _) => _buildPreviewPlaceholder(),
                 ),
               )
             else
@@ -512,7 +512,7 @@ class _VideoEditorSheetState extends ConsumerState<VideoEditorSheet>
                           thumb,
                           fit: BoxFit.cover,
                           height: 60,
-                          errorBuilder: (_, __, ___) =>
+                          errorBuilder: (_, _, _) =>
                               Container(color: Colors.grey[800]),
                         ),
                       );

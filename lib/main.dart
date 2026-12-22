@@ -22,6 +22,8 @@ import 'widgets/app_lifecycle_handler.dart';
 import 'providers/theme_provider.dart';
 import 'core/constants/api.dart';
 import 'core/theme/app_theme.dart';
+import 'core/utils/device_capability_service.dart';
+import 'core/utils/app_messenger.dart';
 import 'services/database_service.dart';
 import 'services/cache_cleanup_service.dart';
 import 'services/audio_service.dart';
@@ -135,7 +137,7 @@ Future<void> _bootstrapApp() async {
       androidNotificationChannelName: 'Audio Playback',
       androidNotificationOngoing: true,
       androidStopForegroundOnPause: true,
-      androidNotificationIcon: 'mipmap/ic_launcher',
+      androidNotificationIcon: 'drawable/ic_notification',
       androidShowNotificationBadge: true,
     ),
   );
@@ -163,6 +165,15 @@ Future<void> _bootstrapApp() async {
 }
 
 Future<void> _initBackgroundServices() async {
+  try {
+    final autoLowEnd = Hive.box(
+      'settings',
+    ).get('autoLowEndMode', defaultValue: true) as bool;
+    await DeviceCapabilityService.instance.ensureDetected(enabled: autoLowEnd);
+  } catch (e) {
+    debugPrint('Device capability init error: $e');
+  }
+
   try {
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       await Workmanager().initialize(callbackDispatcher);
@@ -348,6 +359,7 @@ class _SlideupMediaPlayerAppState extends ConsumerState<SlideupMediaPlayerApp> {
 
         return MaterialApp(
           navigatorKey: rootNavigatorKey,
+          scaffoldMessengerKey: rootScaffoldMessengerKey,
           title: 'Slideup Media Player',
           debugShowCheckedModeBanner: false,
           theme: theme,

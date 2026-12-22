@@ -55,7 +55,7 @@ class DownloadButton extends ConsumerWidget {
         height: size,
         child: const CircularProgressIndicator(strokeWidth: 2),
       ),
-      error: (_, __) => _DownloadStartButton(
+      error: (_, _) => _DownloadStartButton(
         size: size,
         backgroundColor: backgroundColor,
         onPressed: () => _startDownload(ref),

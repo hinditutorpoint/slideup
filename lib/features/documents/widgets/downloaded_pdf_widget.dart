@@ -294,10 +294,10 @@ class _DownloadedPdfWidgetState extends ConsumerState<DownloadedPdfWidget> {
     final selectedIds = ref.watch(downloadedPdfSelectionProvider);
 
     // Listen to filter/sort/search changes - use addPostFrameCallback
-    ref.listen(downloadedPdfSortProvider, (_, __) {
+    ref.listen(downloadedPdfSortProvider, (_, _) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _loadDownloads());
     });
-    ref.listen(downloadedPdfFilterProvider, (_, __) {
+    ref.listen(downloadedPdfFilterProvider, (_, _) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _loadDownloads());
     });
     ref.listen(downloadedPdfSearchProvider, (_, value) {
@@ -1027,7 +1027,7 @@ class _DownloadedPdfGridItem extends StatelessWidget {
           ? Image.network(
               item.thumbnailUrl!,
               fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => _buildIcon(colorScheme),
+              errorBuilder: (_, _, _) => _buildIcon(colorScheme),
             )
           : _buildIcon(colorScheme),
     );
@@ -1248,7 +1248,7 @@ class _DownloadedPdfListItem extends StatelessWidget {
               child: Image.network(
                 item.thumbnailUrl!,
                 fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => _buildIcon(colorScheme),
+                errorBuilder: (_, _, _) => _buildIcon(colorScheme),
               ),
             )
           : _buildIcon(colorScheme),

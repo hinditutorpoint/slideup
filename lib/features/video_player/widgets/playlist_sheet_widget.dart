@@ -729,7 +729,7 @@ class _MediaThumbnailState extends State<_MediaThumbnail>
             tp,
             fit: BoxFit.cover,
             gaplessPlayback: true,
-            errorBuilder: (_, __, ___) => _placeholder(),
+            errorBuilder: (_, _, _) => _placeholder(),
           ),
         );
       }
@@ -737,7 +737,7 @@ class _MediaThumbnailState extends State<_MediaThumbnail>
         child: HlvImage(
           filePath: tp,
           fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => _placeholder(),
+          errorBuilder: (_, _, _) => _placeholder(),
         ),
       );
     }
@@ -753,7 +753,7 @@ class _MediaThumbnailState extends State<_MediaThumbnail>
               return HlvImage(
                 filePath: p,
                 fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => _placeholder(),
+                errorBuilder: (_, _, _) => _placeholder(),
               );
             }
             if (snap.connectionState == ConnectionState.waiting &&
@@ -764,7 +764,7 @@ class _MediaThumbnailState extends State<_MediaThumbnail>
               return HlvImage(
                 filePath: p,
                 fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => _placeholder(),
+                errorBuilder: (_, _, _) => _placeholder(),
               );
             }
             return _placeholder();

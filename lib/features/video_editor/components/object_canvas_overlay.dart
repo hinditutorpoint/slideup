@@ -523,7 +523,7 @@ class _ObjectCanvasOverlayState extends ConsumerState<ObjectCanvasOverlay> {
             File(item.imagePath),
             fit: _mapFit(item.fit),
             gaplessPlayback: true,
-            errorBuilder: (_, __, ___) => const Icon(
+            errorBuilder: (_, _, _) => const Icon(
               Icons.broken_image,
               color: Colors.white54,
               size: 48,

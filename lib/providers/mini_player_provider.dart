@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:audio_service/audio_service.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import '../models/media_file.dart';
 import 'audio_handler_provider.dart';
 import '../services/audio_service.dart';
@@ -29,6 +30,7 @@ class MiniPlayerState {
     bool? isExpanded,
     bool? isTiny,
     MediaFile? currentMedia,
+    bool clearCurrentMedia = false,
     List<MediaFile>? playlist,
     Offset? position,
     bool? isAppInForeground,
@@ -37,7 +39,9 @@ class MiniPlayerState {
       isVisible: isVisible ?? this.isVisible,
       isExpanded: isExpanded ?? this.isExpanded,
       isTiny: isTiny ?? this.isTiny,
-      currentMedia: currentMedia ?? this.currentMedia,
+      currentMedia: clearCurrentMedia
+          ? null
+          : (currentMedia ?? this.currentMedia),
       playlist: playlist ?? this.playlist,
       position: position ?? this.position,
       isAppInForeground: isAppInForeground ?? this.isAppInForeground,
@@ -48,21 +52,25 @@ class MiniPlayerState {
 class MiniPlayerNotifier extends Notifier<MiniPlayerState> {
   @override
   MiniPlayerState build() {
-    debugPrint('🎵 MiniPlayerNotifier.build() called');
     final audioHandler = ref.read(audioHandlerProvider);
     _listenToPlaybackState(audioHandler);
     _listenToMediaItem(audioHandler);
-    return MiniPlayerState();
+    return MiniPlayerState(position: _loadSavedPosition());
+  }
+
+  /// Restore the last dragged position (Hive stores it as num).
+  static Offset _loadSavedPosition() {
+    try {
+      final box = Hive.box('settings');
+      final dx = box.get('miniPlayerPositionX');
+      final dy = box.get('miniPlayerPositionY');
+      if (dx is num && dy is num) return Offset(dx.toDouble(), dy.toDouble());
+    } catch (_) {}
+    return const Offset(20, 100);
   }
 
   void _listenToPlaybackState(AudioPlayerHandler audioHandler) {
-    debugPrint('🎵 MiniPlayerNotifier._listenToPlaybackState() called');
-
     audioHandler.playbackState.listen((playbackState) {
-      debugPrint(
-        '🎵 Playback state: ${playbackState.processingState}, playing: ${playbackState.playing}',
-      );
-
       // Only hide when truly stopped AND app is in foreground
       // Don't hide if audio is just paused or app is in background
       if (playbackState.processingState == AudioProcessingState.idle) {
@@ -94,43 +102,28 @@ class MiniPlayerNotifier extends Notifier<MiniPlayerState> {
             }
           });
         }
-      } else if (playbackState.processingState ==
-              AudioProcessingState.ready &&
-          !playbackState.playing) {
-        // Paused — don't keep the mini player visible
-        if (state.isVisible && state.isAppInForeground) {
-          debugPrint('🎵 Paused, hiding mini player');
-          Future.delayed(const Duration(milliseconds: 500), () {
-            // Re-check the LIVE state: a fresh track may have resumed to
-            // playing during the delay, so only hide if still paused.
-            final ps = audioHandler.playbackState.value;
-            final stillPaused =
-                ps.processingState == AudioProcessingState.ready &&
-                !ps.playing;
-            if (stillPaused && state.isVisible) {
-              hide();
-            }
-          });
-        }
       }
+      // Pausing intentionally keeps the mini player visible so the user
+      // still has play/pause/next controls. It is only hidden on explicit
+      // user action or when playback completes.
     });
   }
 
   void _listenToMediaItem(AudioPlayerHandler audioHandler) {
     audioHandler.mediaItem.listen((mediaItem) {
-      debugPrint('🎵 Media item changed: ${mediaItem?.title}');
-
       if (mediaItem != null && state.isVisible) {
         // Update current media from mediaItem if needed
         // This keeps the mini player in sync when tracks change
         final currentMedia = state.currentMedia;
         if (currentMedia?.id != mediaItem.id) {
-          // Find the matching MediaFile in playlist
-          final matchingFile = state.playlist.firstWhere(
-            (f) => f.id == mediaItem.id,
-            orElse: () => state.currentMedia!,
-          );
-          state = state.copyWith(currentMedia: matchingFile);
+          // Find the matching MediaFile in playlist; keep the current one
+          // when the item is not part of the local playlist (e.g. a stream).
+          for (final file in state.playlist) {
+            if (file.id == mediaItem.id) {
+              state = state.copyWith(currentMedia: file);
+              break;
+            }
+          }
         }
       }
     });
@@ -227,6 +220,12 @@ class MiniPlayerNotifier extends Notifier<MiniPlayerState> {
 
   void updatePosition(Offset position) {
     state = state.copyWith(position: position);
+    // Persist so the mini player reopens where the user left it.
+    try {
+      final box = Hive.box('settings');
+      box.put('miniPlayerPositionX', position.dx);
+      box.put('miniPlayerPositionY', position.dy);
+    } catch (_) {}
   }
 
   /// Force show mini player (useful when returning from background)

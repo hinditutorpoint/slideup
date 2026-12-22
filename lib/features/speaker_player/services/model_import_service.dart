@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:file_picker/file_picker.dart';
 import '../models/download_model.dart';
+import '../../../core/utils/archive_path_utils.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // RESULT CLASSES
@@ -334,12 +335,8 @@ class ModelImportService {
     }
 
     // Extract archive
-    onProgress?.call(0.15, 'Reading archive...');
-    final bytes = await file.readAsBytes();
     final fullExt = _getFullExtension(file.path);
-
-    onProgress?.call(0.25, 'Extracting files...');
-    await _extractArchive(bytes, fullExt, targetDir.path, onProgress);
+    await _extractArchive(file, fullExt, targetDir.path, onProgress);
   }
 
   Future<void> _importFromDirectory(
@@ -365,37 +362,30 @@ class ModelImportService {
   }
 
   Future<void> _extractArchive(
-    List<int> bytes,
+    File archiveFile,
     String extension,
     String targetPath,
     void Function(double, String)? onProgress,
   ) async {
-    // Extract in isolate to avoid blocking UI
-    final entries = await compute(_extractArchiveIsolate, {
-      'bytes': bytes,
+    // Extract in isolate to avoid blocking UI. The isolate reads the archive,
+    // extracts it and writes files to disk itself, so large model contents
+    // never have to be copied back across the isolate boundary.
+    onProgress?.call(0.25, 'Extracting files...');
+    final summary = await compute(_extractArchiveToDisk, {
+      'path': archiveFile.path,
       'extension': extension,
+      'targetPath': targetPath,
     });
 
-    final totalEntries = entries.length;
-    for (var i = 0; i < entries.length; i++) {
-      final entry = entries[i];
-      final name = entry['name'] as String;
-      final content = entry['content'] as List<int>?;
-      final isFile = entry['isFile'] as bool;
-
-      final filePath = p.join(targetPath, name);
-
-      if (isFile && content != null) {
-        final outFile = File(filePath);
-        await outFile.parent.create(recursive: true);
-        await outFile.writeAsBytes(content);
-      } else if (!isFile) {
-        await Directory(filePath).create(recursive: true);
-      }
-
-      final progress = 0.25 + (0.7 * (i + 1) / totalEntries);
-      onProgress?.call(progress, 'Extracting: ${p.basename(name)}');
+    final written = summary['written'] as int;
+    final skipped = summary['skipped'] as List<String>;
+    if (skipped.isNotEmpty) {
+      debugPrint(
+        'Model import: skipped ${skipped.length} unsafe archive entries: '
+        '${skipped.take(3).join(', ')}${skipped.length > 3 ? '…' : ''}',
+      );
     }
+    onProgress?.call(0.95, 'Extracted $written files');
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -409,22 +399,37 @@ class ModelImportService {
     return archive.files.map((f) => f.name).toList();
   }
 
-  static List<Map<String, dynamic>> _extractArchiveIsolate(
+  static Future<Map<String, dynamic>> _extractArchiveToDisk(
     Map<String, dynamic> params,
-  ) {
-    final bytes = params['bytes'] as List<int>;
+  ) async {
+    final path = params['path'] as String;
     final ext = params['extension'] as String;
+    final targetPath = params['targetPath'] as String;
+
+    final bytes = await File(path).readAsBytes();
     final archive = _decodeArchive(bytes, ext);
 
-    return archive.files
-        .map(
-          (f) => {
-            'name': f.name,
-            'content': f.isFile ? (f.content as List<int>?) : null,
-            'isFile': f.isFile,
-          },
-        )
-        .toList();
+    var written = 0;
+    final skipped = <String>[];
+    for (final file in archive.files) {
+      final safePath = safeArchiveEntryPath(targetPath, file.name);
+      if (safePath == null) {
+        skipped.add(file.name);
+        continue;
+      }
+
+      if (file.isFile) {
+        final content = file.content as List<int>?;
+        if (content == null) continue;
+        final outFile = File(safePath);
+        await outFile.parent.create(recursive: true);
+        await outFile.writeAsBytes(content);
+        written++;
+      } else {
+        await Directory(safePath).create(recursive: true);
+      }
+    }
+    return {'written': written, 'skipped': skipped};
   }
 
   static Archive _decodeArchive(List<int> bytes, String ext) {

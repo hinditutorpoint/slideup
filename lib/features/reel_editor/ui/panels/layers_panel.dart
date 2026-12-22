@@ -253,7 +253,7 @@ class LayersPanel extends ConsumerWidget {
           Expanded(
             child: ListView.separated(
               itemCount: topToBottom.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 6),
+              separatorBuilder: (_, _) => const SizedBox(height: 6),
               itemBuilder: (context, i) {
                 final entry = topToBottom[i];
                 final isSelected =
@@ -376,7 +376,7 @@ class _LayerThumb extends StatelessWidget {
             ? Image.asset(
                 entry.stickerAsset!,
                 fit: BoxFit.contain,
-                errorBuilder: (_, __, ___) => const Icon(
+                errorBuilder: (_, _, _) => const Icon(
                   Icons.sticky_note_2_outlined,
                   size: 16,
                   color: Colors.white54,
@@ -389,7 +389,7 @@ class _LayerThumb extends StatelessWidget {
             ? Image.file(
                 File(entry.imagePath!),
                 fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => const Icon(
+                errorBuilder: (_, _, _) => const Icon(
                   Icons.image_outlined,
                   size: 16,
                   color: Colors.white54,

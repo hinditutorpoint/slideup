@@ -1140,7 +1140,7 @@ class _DownloadProgressDialog extends StatelessWidget {
           const SizedBox(height: 16),
           ValueListenableBuilder<double?>(
             valueListenable: progress,
-            builder: (_, p, __) {
+            builder: (_, p, _) {
               final progressValue = p ?? 0;
               final progressText = p == null
                   ? 'Connecting...'

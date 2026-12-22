@@ -842,7 +842,7 @@ class TimelineNotifier extends StateNotifier<TimelineState> {
     state = state.copyWith(
       selectedItemId: itemId,
       selectedItemType: type,
-      selectedItemIds: {if (itemId != null) itemId},
+      selectedItemIds: {?itemId},
       selectedPrimaryClipId: null,
     );
   }

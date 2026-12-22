@@ -12,17 +12,17 @@ class SettingsSectionHeader extends StatelessWidget {
     final theme = Theme.of(context);
     final icon = this.icon;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
       child: Row(
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 16, color: theme.colorScheme.primary),
-            const SizedBox(width: 8),
+            Icon(icon, size: 14, color: theme.colorScheme.primary),
+            const SizedBox(width: 7),
           ],
           Text(
             title,
             style: TextStyle(
-              fontSize: 12,
+              fontSize: 11.5,
               letterSpacing: 1.1,
               fontWeight: FontWeight.w700,
               color: theme.colorScheme.primary,

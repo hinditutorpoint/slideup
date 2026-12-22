@@ -6,6 +6,7 @@ import '../widgets/download_item_widget.dart';
 import '../models/download_model.dart';
 import '../widgets/model_import_dialog.dart';
 import '../models/model_info.dart';
+import '../tts_controller.dart';
 
 class ModelsScreen extends ConsumerStatefulWidget {
   const ModelsScreen({super.key});
@@ -125,7 +126,7 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                 ),
               ),
               loading: () => const SizedBox.shrink(),
-              error: (_, __) => const SizedBox.shrink(),
+              error: (_, _) => const SizedBox.shrink(),
             ),
             // Refresh button
             IconButton(
@@ -187,7 +188,7 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
     return models.when(
       data: (list) => list.isNotEmpty ? '(${list.length})' : '',
       loading: () => '',
-      error: (_, __) => '',
+      error: (_, _) => '',
     );
   }
 
@@ -266,9 +267,18 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
   }
 
   Future<void> _clearCache(BuildContext context, WidgetRef ref) async {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Cache cleared')));
+    try {
+      await TtsController.instance.clearAllCache();
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Cache cleared')));
+    } catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to clear cache: $e')),
+      );
+    }
     _refreshAll(ref);
   }
 
@@ -604,7 +614,14 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
     // Wait for the import service to be ready
     final importService = importServiceAsync.when(
       data: (service) => service,
-      loading: () => null,
+      loading: () {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Import service is starting, try again in a moment'),
+          ),
+        );
+        return null;
+      },
       error: (e, _) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Failed to initialize import: $e')),

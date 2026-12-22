@@ -97,13 +97,13 @@ class _AiModelsSettingsSectionState extends State<AiModelsSettingsSection> {
           icon: Icons.psychology_outlined,
         ),
         const AiProviderConfigCard(),
-        const Divider(height: 24),
+        const Divider(height: 12),
         const SettingsSectionHeader(
           title: 'STOCK MEDIA (PIXABAY)',
           icon: Icons.library_music_outlined,
         ),
         const _PixabayKeyCard(),
-        const Divider(height: 24),
+        const Divider(height: 12),
         const SettingsSectionHeader(
           title: 'ON-DEMAND AI MODELS',
           icon: Icons.auto_awesome_outlined,
@@ -138,7 +138,7 @@ class _AiModelsSettingsSectionState extends State<AiModelsSettingsSection> {
           ),
         ),
         for (final spec in AiModelSpec.catalog) _buildModelCard(spec, theme),
-        const Divider(height: 24),
+        const Divider(height: 12),
         const SettingsSectionHeader(
           title: 'MORE SPEECH MODELS',
           icon: Icons.record_voice_over_outlined,
@@ -165,31 +165,33 @@ class _AiModelsSettingsSectionState extends State<AiModelsSettingsSection> {
         ? AiModelManager.formatBytes(st.fileSizeBytes!)
         : '~${spec.estimatedSizeLabel}';
 
+    final compactButtonStyle = VisualDensity.compact;
+
     return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
       elevation: 0,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
         side: BorderSide(color: theme.dividerColor.withValues(alpha: 0.25)),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Container(
-                  width: 38,
-                  height: 38,
+                  width: 32,
+                  height: 32,
                   decoration: BoxDecoration(
                     color: spec.accent.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(8),
                   ),
-                  child: Icon(spec.icon, size: 20, color: spec.accent),
+                  child: Icon(spec.icon, size: 18, color: spec.accent),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -199,27 +201,30 @@ class _AiModelsSettingsSectionState extends State<AiModelsSettingsSection> {
                           Expanded(
                             child: Text(
                               spec.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                fontSize: 13.5,
+                                fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
                           ),
+                          const SizedBox(width: 6),
                           Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
+                              horizontal: 6,
+                              vertical: 1,
                             ),
                             decoration: BoxDecoration(
                               color: st.isDownloaded
                                   ? Colors.green.withValues(alpha: 0.14)
                                   : Colors.grey.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(6),
+                              borderRadius: BorderRadius.circular(5),
                             ),
                             child: Text(
                               st.isDownloaded ? 'Ready · $sizeText' : sizeText,
                               style: TextStyle(
-                                fontSize: 10.5,
+                                fontSize: 9.5,
                                 fontWeight: FontWeight.w600,
                                 color: st.isDownloaded
                                     ? Colors.green
@@ -229,30 +234,59 @@ class _AiModelsSettingsSectionState extends State<AiModelsSettingsSection> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 1),
                       Text(
-                        spec.modelName,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                          color: theme.colorScheme.primary,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        spec.description,
+                        '${spec.modelName} · ${spec.description}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 10.5,
                           color: Colors.grey,
                         ),
                       ),
                     ],
                   ),
                 ),
+                const SizedBox(width: 6),
+                if (st.isDownloading || st.isExtracting)
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    tooltip: 'Cancel',
+                    visualDensity: compactButtonStyle,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+                    onPressed: () => _manager.cancel(spec.id),
+                  )
+                else if (st.isDownloaded)
+                  OutlinedButton(
+                    onPressed: () => _confirmDelete(spec),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: compactButtonStyle,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 30),
+                    ),
+                    child: const Text(
+                      'Delete',
+                      style: TextStyle(fontSize: 11.5),
+                    ),
+                  )
+                else
+                  FilledButton(
+                    onPressed: () => _manager.download(spec),
+                    style: FilledButton.styleFrom(
+                      visualDensity: compactButtonStyle,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 30),
+                    ),
+                    child: const Text(
+                      'Download',
+                      style: TextStyle(fontSize: 11.5),
+                    ),
+                  ),
               ],
             ),
-            const SizedBox(height: 10),
             if (st.isDownloading || st.isExtracting) ...[
+              const SizedBox(height: 6),
               Row(
                 children: [
                   Expanded(
@@ -262,7 +296,7 @@ class _AiModelsSettingsSectionState extends State<AiModelsSettingsSection> {
                         value: st.isExtracting
                             ? null
                             : (st.progress > 0 ? st.progress : null),
-                        minHeight: 6,
+                        minHeight: 4,
                       ),
                     ),
                   ),
@@ -272,63 +306,20 @@ class _AiModelsSettingsSectionState extends State<AiModelsSettingsSection> {
                         ? 'Extracting'
                         : '${(st.progress * 100).round()}%',
                     style: const TextStyle(
-                      fontSize: 11,
+                      fontSize: 10.5,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  if (!st.isExtracting) ...[
-                    const SizedBox(width: 4),
-                    IconButton(
-                      icon: const Icon(Icons.close_rounded, size: 18),
-                      tooltip: 'Cancel',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => _manager.cancel(spec.id),
-                    ),
-                  ],
                 ],
               ),
-            ] else ...[
-              Row(
-                children: [
-                  if (st.error != null)
-                    Expanded(
-                      child: Text(
-                        st.error!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: Colors.redAccent,
-                        ),
-                      ),
-                    )
-                  else
-                    const Spacer(),
-                  if (st.isDownloaded)
-                    OutlinedButton.icon(
-                      onPressed: () => _confirmDelete(spec),
-                      icon: const Icon(Icons.delete_outline_rounded, size: 16),
-                      label: const Text(
-                        'Delete',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    )
-                  else
-                    FilledButton.icon(
-                      onPressed: () => _manager.download(spec),
-                      icon: const Icon(Icons.download_rounded, size: 16),
-                      label: const Text(
-                        'Download',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    ),
-                ],
+            ],
+            if (st.error != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                st.error!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 10.5, color: Colors.redAccent),
               ),
             ],
           ],

@@ -622,7 +622,7 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas>
         child: Image.asset(
           s.asset,
           fit: BoxFit.contain,
-          errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, color: Colors.white38),
+          errorBuilder: (_, _, _) => const Icon(Icons.broken_image, color: Colors.white38),
         ),
       ),
     );
@@ -727,7 +727,7 @@ class _PreviewCanvasState extends ConsumerState<PreviewCanvas>
               width: base,
               height: base,
               fit: BoxFit.contain,
-              errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, color: Colors.white38),
+              errorBuilder: (_, _, _) => const Icon(Icons.broken_image, color: Colors.white38),
             ),
     );
   }

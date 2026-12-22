@@ -436,6 +436,82 @@ class ThumbnailService {
     return null;
   }
 
+  // ============================================================
+  // AUDIO ARTWORK METHODS (Using FFmpeg)
+  // ============================================================
+
+  /// Extracts embedded cover art from an audio file into the encrypted
+  /// thumbnail cache (.hlv), keyed by the audio path. Returns the cached
+  /// artwork path, or null when the file has no embedded artwork.
+  Future<String?> generateAudioArtwork(String audioPath) async {
+    await initialize();
+
+    try {
+      final key = _hashKey(audioPath);
+
+      final cachedPath = _thumbnailCache[audioPath];
+      if (cachedPath != null && await File(cachedPath).exists()) {
+        return cachedPath;
+      }
+
+      final existingBytes = await _readOrMigrateProtectedBytes(audioPath);
+      if (existingBytes != null) {
+        final renderPath = await _materializeRenderFile(key, existingBytes);
+        if (renderPath != null) {
+          _thumbnailCache[audioPath] = renderPath;
+          return renderPath;
+        }
+      }
+
+      final stagedPath = path.join(
+        _renderCacheDir.path,
+        'stage_${key}_${DateTime.now().microsecondsSinceEpoch}.jpg',
+      );
+
+      // Map only the first video stream: embedded covers are attached-picture
+      // streams, and without -map ffmpeg would refuse to write audio into jpg.
+      final command =
+          '-i "$audioPath" '
+          '-map 0:v:0 -frames:v 1 '
+          '-vf "scale=512:512:force_original_aspect_ratio=decrease" '
+          '-q:v 3 '
+          '-y "$stagedPath"';
+
+      final session = await FFmpegKit.execute(command);
+      final returnCode = await session.getReturnCode();
+      final stagedFile = File(stagedPath);
+
+      if (ReturnCode.isSuccess(returnCode) && await stagedFile.exists()) {
+        final bytes = await stagedFile.readAsBytes();
+        try {
+          await stagedFile.delete();
+        } catch (_) {}
+        if (bytes.isNotEmpty) {
+          await ProtectedCacheService.instance.writeFile(
+            file: _hlvFileForKey(key),
+            plaintext: bytes,
+            kind: 'cover',
+            mediaId: key,
+            index: 0,
+          );
+          final renderPath = await _materializeRenderFile(key, bytes);
+          if (renderPath != null) {
+            _thumbnailCache[audioPath] = renderPath;
+            debugPrint('✅ Encrypted audio artwork (.hlv) for: $audioPath');
+            return renderPath;
+          }
+        }
+      } else if (await stagedFile.exists()) {
+        try {
+          await stagedFile.delete();
+        } catch (_) {}
+      }
+    } catch (e) {
+      debugPrint('❌ Error extracting audio artwork: $e');
+    }
+    return null;
+  }
+
   Future<Uint8List?> generateVideoThumbnailBytes(
     String videoPath, {
     int width = 256,

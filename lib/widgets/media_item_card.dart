@@ -143,8 +143,8 @@ class MediaItemCard extends StatelessWidget {
   Widget _buildThumbnail() {
     if (mediaFile.thumbnailPath != null &&
         File(mediaFile.thumbnailPath!).existsSync()) {
-      return Image.file(
-        File(mediaFile.thumbnailPath!),
+      return HlvImage(
+        filePath: mediaFile.thumbnailPath!,
         fit: BoxFit.cover,
         errorBuilder: (context, error, stackTrace) => _buildDefaultIcon(),
       );

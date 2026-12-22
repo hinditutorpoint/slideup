@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../providers/settings_provider.dart';
+import '../../core/utils/device_capability_service.dart';
 import '../settings/settings_section_header.dart';
 
 /// Player Settings + Default App category.
@@ -24,7 +25,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
     final primary = Theme.of(context).colorScheme.primary;
 
     return ListView(
-      padding: const EdgeInsets.only(bottom: 24),
+      padding: const EdgeInsets.only(bottom: 12),
       children: [
         const SettingsSectionHeader(
           title: 'PLAYER SETTINGS',
@@ -33,6 +34,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         SwitchListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Video Popup Playback'),
           subtitle: const Text('Play videos in floating window'),
           value: settings.videoPopupEnabled,
@@ -42,6 +44,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         SwitchListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Background Audio Playback'),
           subtitle: const Text('Continue playing audio when app is in background'),
           value: settings.backgroundAudioEnabled,
@@ -53,6 +56,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         SwitchListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Auto-play Next'),
           subtitle: const Text('Automatically play next file in playlist'),
           value: settings.autoPlayNext,
@@ -64,6 +68,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         SwitchListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Ask to Resume Last Position'),
           subtitle: const Text(
             'Prompt before resuming playback from last saved position',
@@ -79,6 +84,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         SwitchListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Recent History'),
           subtitle: const Text('Save videos to recent history when playback ends'),
           value: settings.recentHistoryEnabled,
@@ -90,6 +96,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         SwitchListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Skip Intro Video'),
           subtitle: const Text('Automatically skip the intro of a video'),
           value: settings.skipIntroVideo,
@@ -101,6 +108,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         ListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Skip Intro Lead Time'),
           subtitle: Text(
             'Skip ${settings.skipIntroLeadSeconds}s before the intro ends',
@@ -111,6 +119,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         SwitchListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Skip Intro Interaction Required'),
           subtitle: const Text('Require a tap before the intro is skipped'),
           value: settings.skipIntroInteractionRequired,
@@ -124,6 +133,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         SwitchListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Up Next Button'),
           subtitle: const Text('Show upcoming video button in the last 10 seconds'),
           value: settings.showUpNextButton,
@@ -135,6 +145,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         ListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Up Next Lead Time'),
           subtitle: Text(
             'Show the button ${settings.upNextLeadSeconds}s before the video ends',
@@ -145,6 +156,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         SwitchListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Swipe to Switch Video'),
           subtitle: const Text('Swipe up/down in the middle to switch videos'),
           value: settings.swipeToSwitchEnabled,
@@ -156,6 +168,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         SwitchListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Double-tap to Seek'),
           subtitle: const Text('Double-tap left/right sides to seek forward/backward'),
           value: settings.enableDoubleTapSeek,
@@ -167,6 +180,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         SwitchListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Seek Preview'),
           subtitle: const Text('Show thumbnail preview when seeking'),
           value: settings.enableSeekPreview,
@@ -178,6 +192,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         SwitchListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Accumulate Double-tap Seek'),
           subtitle: const Text('Second double-tap adds more seek time (like YouTube)'),
           value: settings.enableDoubleTapAccumulator,
@@ -191,6 +206,63 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         SwitchListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+          title: const Text('Digital Clock Overlay'),
+          subtitle: const Text('Show clock at the top for URL videos when controls are hidden'),
+          value: settings.showNetworkClock,
+          activeColor: primary,
+          onChanged: (value) {
+            ref.read(settingsProvider.notifier).setShowNetworkClock(value);
+          },
+        ),
+        SwitchListTile(
+          dense: true,
+          visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+          title: const Text('Data Usage Chip'),
+          subtitle: const Text('Show SlideUp network speed and data used for URL videos'),
+          value: settings.showNetworkDataUsage,
+          activeColor: primary,
+          onChanged: (value) {
+            ref.read(settingsProvider.notifier).setShowNetworkDataUsage(value);
+          },
+        ),
+        SwitchListTile(
+          dense: true,
+          visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+          title: const Text('Multilingual Live Captions'),
+          subtitle: const Text(
+            'Hindi + 40 languages instead of instant English captions',
+          ),
+          value: settings.preferMultilingualLiveCaptions,
+          activeColor: primary,
+          onChanged: (value) {
+            ref
+                .read(settingsProvider.notifier)
+                .setPreferMultilingualLiveCaptions(value);
+          },
+        ),
+        SwitchListTile(
+          dense: true,
+          visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+          title: const Text('Low-End Mode (Auto)'),
+          subtitle: Text(
+            DeviceCapabilityService.instance.deviceSummary == null
+                ? 'Disables heavy AI effects on low-RAM devices'
+                : 'Disables heavy AI effects · ${DeviceCapabilityService.instance.deviceSummary}',
+          ),
+          value: settings.autoLowEndMode,
+          activeColor: primary,
+          onChanged: (value) {
+            ref.read(settingsProvider.notifier).setAutoLowEndMode(value);
+          },
+        ),
+        SwitchListTile(
+          dense: true,
+          visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Error Debugging'),
           subtitle: const Text('Show detailed error information'),
           value: settings.errorDebuggingEnabled ?? false,
@@ -202,12 +274,13 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         ListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Default Video Quality'),
           subtitle: Text(settings.defaultVideoQuality),
           trailing: const Icon(Icons.chevron_right, size: 20),
           onTap: _showVideoQualityDialog,
         ),
-        const Divider(height: 24),
+        const Divider(height: 12),
         const SettingsSectionHeader(
           title: 'DEFAULT APP',
           icon: Icons.phone_android_outlined,
@@ -215,6 +288,7 @@ class _PlayerSettingsSectionState extends ConsumerState<PlayerSettingsSection> {
         SwitchListTile(
           dense: true,
           visualDensity: VisualDensity.compact,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           title: const Text('Set as Default Media Player'),
           subtitle: const Text('Open media files with this app by default'),
           value: settings.isDefaultMediaPlayer,

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import '../models/media_file.dart';
 import '../providers/media_provider.dart';
 import '../widgets/media_item_card.dart';
@@ -16,12 +17,16 @@ class AudiosScreen extends ConsumerStatefulWidget {
 
 class _AudiosScreenState extends ConsumerState<AudiosScreen> {
   late bool _isGridView;
-  String _sortBy = 'name';
+  late String _sortBy;
 
   @override
   void initState() {
     super.initState();
     _isGridView = SettingsService.instance.isGridView;
+    // Restore the last sort order (Hive box is initialized at startup).
+    _sortBy = Hive.box(
+      'settings',
+    ).get('audioSortBy', defaultValue: 'name') as String;
   }
 
   @override
@@ -31,10 +36,24 @@ class _AudiosScreenState extends ConsumerState<AudiosScreen> {
     return audios.when(
       data: (files) {
         if (files.isEmpty) {
-          return const EmptyStateWidget(
-            icon: Icons.music_note_outlined,
-            title: 'No Audio Files',
-            message: 'No audio files found on your device',
+          // Keep pull-to-refresh available even when there is nothing to show.
+          return RefreshIndicator(
+            onRefresh: () async {
+              await ref.read(mediaProvider.notifier).scanMedia();
+            },
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: const EmptyStateWidget(
+                    icon: Icons.music_note_outlined,
+                    title: 'No Audio Files',
+                    message: 'No audio files found on your device',
+                  ),
+                ),
+              ),
+            ),
           );
         }
 
@@ -95,6 +114,7 @@ class _AudiosScreenState extends ConsumerState<AudiosScreen> {
             icon: const Icon(Icons.sort),
             onSelected: (value) {
               setState(() => _sortBy = value);
+              Hive.box('settings').put('audioSortBy', value);
             },
             itemBuilder: (context) => [
               const PopupMenuItem(value: 'name', child: Text('Sort by Name')),
@@ -148,8 +168,7 @@ class _AudiosScreenState extends ConsumerState<AudiosScreen> {
   }
 
   void _openAudio(List<MediaFile> files, int index) async {
-    await ref.read(mediaProvider.notifier).addToRecent(files[index]);
-
+    // Recent/playback recording happens inside AudioPlaybackHelper.playAudio.
     AudioPlaybackHelper.playAudio(ref, files[index], files, startIndex: index);
   }
 }

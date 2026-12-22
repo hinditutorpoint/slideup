@@ -423,7 +423,7 @@ class _ReelProjectsSheetState extends ConsumerState<_ReelProjectsSheet> {
       controller: scrollCtrl,
       padding: const EdgeInsets.all(12),
       itemCount: list.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 6),
+      separatorBuilder: (_, _) => const SizedBox(height: 6),
       itemBuilder: (_, i) {
         final p = list[i];
         return ListTile(
@@ -468,7 +468,7 @@ class _ReelProjectsSheetState extends ConsumerState<_ReelProjectsSheet> {
       controller: scrollCtrl,
       padding: const EdgeInsets.all(12),
       itemCount: _exported.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 6),
+      separatorBuilder: (_, _) => const SizedBox(height: 6),
       itemBuilder: (_, i) {
         final f = _exported[i];
         final stat = f.statSync();

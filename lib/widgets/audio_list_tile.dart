@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'dart:io';
 import '../models/media_file.dart';
 import '../helpers/format_helper.dart';
+import 'hlv_image.dart';
 
 class AudioListTile extends StatelessWidget {
   final MediaFile audioFile;
@@ -42,8 +42,8 @@ class AudioListTile extends StatelessWidget {
     if (audioFile.thumbnailPath != null) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(8),
-        child: Image.file(
-          File(audioFile.thumbnailPath!),
+        child: HlvImage(
+          filePath: audioFile.thumbnailPath!,
           width: 56,
           height: 56,
           fit: BoxFit.cover,

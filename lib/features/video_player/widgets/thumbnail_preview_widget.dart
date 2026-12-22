@@ -48,7 +48,7 @@ class ThumbnailPreviewWidget extends StatelessWidget {
                         thumbnail!,
                         fit: BoxFit.cover,
                         gaplessPlayback: true,
-                        errorBuilder: (_, __, ___) => _buildPlaceholder(),
+                        errorBuilder: (_, _, _) => _buildPlaceholder(),
                       )
                     : _buildPlaceholder(),
               ),

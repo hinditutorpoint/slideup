@@ -111,7 +111,7 @@ class AudioData {
           ? ''
           : '${(size / (1024 * 1024)).toStringAsFixed(2)} MB',
       quality: _qualityFromKbps(kbps),
-      hasArtwork: _hasAttachedArtwork(meta),
+      hasArtwork: MediaMetadataService.hasAttachedArtwork(meta),
     );
   }
 
@@ -155,7 +155,11 @@ class AudioData {
     if (tag != null) return tag;
 
     if (path == null) return null;
-    final ext = path.split('.').last.toLowerCase();
+    // Use the last dot, not split('.').last: a path without an extension
+    // would otherwise be treated as the extension itself.
+    final dot = path.lastIndexOf('.');
+    if (dot <= 0 || dot == path.length - 1) return null;
+    final ext = path.substring(dot + 1).toLowerCase();
     const map = {
       'mp3': 'audio/mpeg',
       'm4a': 'audio/mp4',
@@ -172,17 +176,5 @@ class AudioData {
       'aif': 'audio/aiff',
     };
     return map[ext];
-  }
-
-  static bool _hasAttachedArtwork(Map<String, dynamic> meta) {
-    final streams = meta['streams'];
-    if (streams is! List) return false;
-    for (final s in streams) {
-      if (s is Map && s['disposition'] is Map) {
-        final disposition = s['disposition'] as Map;
-        if (disposition['attached_pic'] == 1) return true;
-      }
-    }
-    return false;
   }
 }

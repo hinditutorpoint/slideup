@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
+import '../../../core/utils/device_capability_service.dart';
 import '../models/ai_model_spec.dart';
 import 'ai_model_manager.dart';
 import 'model_archive_extractor.dart';
@@ -56,11 +57,8 @@ class AiMediaService {
 
   /// CPU threads for Whisper: keep one core for UI/audio playback and cap at
   /// 4 (diminishing returns and thermal throttling on mobile SoCs).
-  static int _whisperThreads() {
-    final cores = Platform.numberOfProcessors;
-    if (cores <= 1) return 1;
-    return (cores - 1).clamp(2, 4);
-  }
+  static int _whisperThreads() =>
+      DeviceCapabilityService.instance.aiThreads(max: 4);
 
   /// Upper bound for sherpa-ONNX audio tasks. The full mono WAV is loaded into
   /// RAM as float32 (~230 MB per hour of video), so very long inputs must be
@@ -376,7 +374,7 @@ class AiMediaService {
     }
   }
 
-  // ── 3. Auto-Captions (Whisper Tiny Multi / EN) + Optional Punctuation ────
+  // ── 3. Auto-Captions (Whisper Tiny Multilingual) + Optional Punctuation ──
 
   Future<AiTaskResult<List<CaptionSegment>>> generateCaptions({
     required String videoPath,
@@ -392,19 +390,14 @@ class AiMediaService {
     if (_busy) {
       return const AiTaskResult.fail('Another AI task is already running.');
     }
-    // Prefer multilingual Whisper if user downloaded it, otherwise English.
-    final multiPath = await AiModelManager.instance.getLocalPathIfDownloaded(
+    // A single multilingual Whisper model covers English and 98 more languages.
+    final archivePath = await AiModelManager.instance.getLocalPathIfDownloaded(
       'auto_captions_whisper_multi',
     );
-    final enPath = await AiModelManager.instance.getLocalPathIfDownloaded(
-      'auto_captions_whisper_tiny',
-    );
-    final archivePath = multiPath ?? enPath;
-    final isMulti = multiPath != null;
 
     if (archivePath == null) {
       return const AiTaskResult.fail(
-        'Auto-Captions model not downloaded. Open Settings → AI Models.',
+        'Auto Subtitles model not downloaded. Open Settings → AI Models.',
       );
     }
     if (videoPath.isEmpty || !await File(videoPath).exists()) {
@@ -424,9 +417,7 @@ class AiMediaService {
       final modelsDir = await AiModelManager.instance.getModelsDirectory();
       report(0.01, 'Preparing caption model...');
       final extractDir = ModelArchiveExtractor.extractDirPath(
-        modelId: isMulti
-            ? 'auto_captions_whisper_multi'
-            : 'auto_captions_whisper_tiny',
+        modelId: 'auto_captions_whisper_multi',
         modelsDirPath: modelsDir.path,
       );
 
@@ -451,7 +442,8 @@ class AiMediaService {
         );
       }
 
-      final lang = isMulti ? '' : 'en';
+      // Empty language lets Whisper auto-detect (Hindi, English, ...).
+      const lang = '';
       final threads = _whisperThreads();
       final raw = <({int startMs, int endMs, String text})>[];
 

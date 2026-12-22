@@ -17,6 +17,7 @@ class TtsService {
   // Isolate Management
   Isolate? _isolate;
   SendPort? _sendPort;
+  ReceivePort? _isolateExitPort;
   Completer<void>? _isolateInitCompleter;
   StreamSubscription? _isolateSubscription;
   bool _isDisposed = false;
@@ -24,6 +25,23 @@ class TtsService {
   // Track requests
   final Map<String, Completer<bool>> _modelLoadCompleters = {};
   final Map<String, _GenerationRequestState> _pendingRequests = {};
+
+  /// Serializes writes that target the same output file so a preload and a
+  /// playback generation of the same page cannot corrupt the WAV.
+  final Map<String, Future<void>> _outputLocks = {};
+
+  Future<T> _withOutputLock<T>(String path, Future<T> Function() action) {
+    final previous = _outputLocks[path] ?? Future<void>.value();
+    final gate = Completer<void>();
+    _outputLocks[path] = gate.future;
+
+    return previous.then((_) => action()).whenComplete(() {
+      gate.complete();
+      if (identical(_outputLocks[path], gate.future)) {
+        _outputLocks.remove(path);
+      }
+    });
+  }
 
   String? _defaultModelPath;
   String? _defaultModelName;
@@ -41,29 +59,45 @@ class TtsService {
   bool get isGenerating => _pendingRequests.isNotEmpty;
 
   /// Ensure the isolate is initialized and bindings are ready
-  Future<void> _ensureIsolateReady() async {
-    if (_isolateInitCompleter != null) {
-      return _isolateInitCompleter!.future;
+  Future<void> _ensureIsolateReady() {
+    final existing = _isolateInitCompleter;
+    if (existing != null) {
+      return existing.future;
     }
 
-    _isolateInitCompleter = Completer<void>();
+    final completer = Completer<void>();
+    _isolateInitCompleter = completer;
+    _spawnIsolate(completer);
+    return completer.future;
+  }
+
+  Future<void> _spawnIsolate(Completer<void> completer) async {
     debugPrint('[TtsService] Spawning TTS Isolate...');
 
     try {
       final receivePort = ReceivePort();
-      _isolate = await Isolate.spawn(ttsIsolateEntry, receivePort.sendPort);
+      final exitPort = ReceivePort();
+      _isolateExitPort = exitPort;
+      _isolate = await Isolate.spawn(
+        ttsIsolateEntry,
+        receivePort.sendPort,
+        onExit: exitPort.sendPort,
+      );
+      exitPort.listen((_) => _handleIsolateExit());
 
-      final completer = Completer<SendPort>();
+      final sendPortCompleter = Completer<SendPort>();
 
       _isolateSubscription = receivePort.listen((message) {
         if (message is SendPort) {
-          completer.complete(message);
+          if (!sendPortCompleter.isCompleted) {
+            sendPortCompleter.complete(message);
+          }
         } else if (message is Map<String, dynamic>) {
           _handleIsolateMessage(message);
         }
       });
 
-      _sendPort = await completer.future;
+      _sendPort = await sendPortCompleter.future;
       debugPrint('[TtsService] TTS Isolate spawned. Initializing bindings...');
 
       // Initialize Sherpa bindings in isolate
@@ -73,11 +107,53 @@ class TtsService {
       // We rely on _isolateInitCompleter being completed there
     } catch (e) {
       debugPrint('[TtsService] Isolate spawn failed: $e');
-      _isolateInitCompleter?.completeError(e);
-      _isolateInitCompleter = null;
+      _teardownIsolate();
+      if (!completer.isCompleted) {
+        completer.future.ignore();
+        completer.completeError(StateError('TTS isolate failed to start: $e'));
+      }
     }
+  }
 
-    return _isolateInitCompleter!.future;
+  /// Resets isolate state so a later call can retry from scratch.
+  void _teardownIsolate() {
+    _isolateSubscription?.cancel();
+    _isolateSubscription = null;
+    _isolateExitPort?.close();
+    _isolateExitPort = null;
+    _isolate?.kill();
+    _isolate = null;
+    _sendPort = null;
+    _sherpaInitialized = false;
+    _isolateInitCompleter = null;
+  }
+
+  /// Called when the isolate dies unexpectedly: fail everything that waits.
+  void _handleIsolateExit() {
+    if (_isDisposed) return;
+    debugPrint('[TtsService] TTS isolate exited unexpectedly');
+    _isolate = null;
+    _sendPort = null;
+    _sherpaInitialized = false;
+    _isolateInitCompleter = null;
+
+    for (final state in _pendingRequests.values) {
+      if (!state.completer.isCompleted) {
+        state.completer.complete(null);
+      }
+    }
+    _pendingRequests.clear();
+
+    for (final completer in _modelLoadCompleters.values) {
+      if (!completer.isCompleted) {
+        completer.complete(false);
+      }
+    }
+    _modelLoadCompleters.clear();
+
+    if (!_stateController.isClosed) {
+      _stateController.add(TtsPlaybackState.error);
+    }
   }
 
   void _handleIsolateMessage(Map<String, dynamic> message) {
@@ -89,14 +165,22 @@ class TtsService {
       case TtsIsolateResponse.initSuccess:
         debugPrint('[TtsService] Isolate bindings initialized');
         _sherpaInitialized = true;
-        _isolateInitCompleter?.complete();
+        final initCompleter = _isolateInitCompleter;
+        if (initCompleter != null && !initCompleter.isCompleted) {
+          initCompleter.complete();
+        }
         _stateController.add(TtsPlaybackState.idle);
         break;
 
       case TtsIsolateResponse.initFailure:
         debugPrint('[TtsService] Isolate bindings failed: ${message['error']}');
         _stateController.add(TtsPlaybackState.error);
-        _isolateInitCompleter?.completeError(message['error']);
+        final initCompleter = _isolateInitCompleter;
+        _teardownIsolate();
+        if (initCompleter != null && !initCompleter.isCompleted) {
+          initCompleter.future.ignore();
+          initCompleter.completeError(message['error'] ?? 'TTS init failed');
+        }
         break;
 
       case TtsIsolateResponse.modelLoaded:
@@ -117,6 +201,15 @@ class TtsService {
         final id = message['requestId'];
         final progress = message['progress'] as double;
         _pendingRequests[id]?.onProgress?.call(progress);
+        break;
+
+      case TtsIsolateResponse.generationChunk:
+        final id = message['requestId'];
+        final audioData = message['audioData'];
+        final progress = (message['progress'] as num).toDouble();
+        if (audioData is Uint8List) {
+          _pendingRequests[id]?.onChunk?.call(audioData, progress);
+        }
         break;
 
       case TtsIsolateResponse.generationSuccess:
@@ -144,10 +237,13 @@ class TtsService {
       // Save to file
       String? filePath;
       try {
-        filePath = state.outputPath ?? await _getDefaultOutputPath();
-        final file = File(filePath);
-        await file.parent.create(recursive: true);
-        await file.writeAsBytes(success.audioData);
+        final targetPath = state.outputPath ?? await _getDefaultOutputPath();
+        filePath = await _withOutputLock(targetPath, () async {
+          final file = File(targetPath);
+          await file.parent.create(recursive: true);
+          await file.writeAsBytes(success.audioData);
+          return targetPath;
+        });
         debugPrint('[TtsService] Audio saved to: $filePath');
       } catch (e) {
         debugPrint('[TtsService] File save error: $e');
@@ -226,6 +322,7 @@ class TtsService {
     int speakerId = 0,
     String? outputPath,
     void Function(double progress)? onProgress,
+    void Function(Uint8List wav, double progress)? onChunk,
   }) async {
     return generateAudioWithChunks(
       text: text,
@@ -234,6 +331,7 @@ class TtsService {
       speakerId: speakerId,
       outputPath: outputPath,
       onProgress: onProgress,
+      onChunk: onChunk,
     );
   }
 
@@ -245,6 +343,7 @@ class TtsService {
     int speakerId = 0,
     String? outputPath,
     void Function(double progress)? onProgress,
+    void Function(Uint8List wav, double progress)? onChunk,
   }) async {
     debugPrint('[TtsService] ===== generateAudioWithChunks START =====');
     debugPrint('[TtsService] Text length: ${text.length} chars');
@@ -272,6 +371,7 @@ class TtsService {
       _pendingRequests[requestId] = _GenerationRequestState(
         completer: completer,
         onProgress: onProgress,
+        onChunk: onChunk,
         outputPath: outputPath,
       );
 
@@ -315,6 +415,21 @@ class TtsService {
   Future<String> _getDefaultOutputPath() async {
     final baseDir = await getExternalStorageDirectory();
     final dir = baseDir ?? await getTemporaryDirectory();
+
+    // Best-effort sweep of old generated WAVs. Recent ones are kept because
+    // callers may still use the returned path (cache writes, sharing, ...).
+    try {
+      final cutoff = DateTime.now().subtract(const Duration(hours: 24));
+      await for (final entity in Directory(dir.path).list()) {
+        if (entity is! File) continue;
+        final name = entity.path.split(Platform.pathSeparator).last;
+        if (!name.startsWith('tts_') || !name.endsWith('.wav')) continue;
+        if ((await entity.stat()).modified.isBefore(cutoff)) {
+          await entity.delete();
+        }
+      }
+    } catch (_) {}
+
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final random = Random().nextInt(10000);
     return '${dir.path}/tts_${timestamp}_$random.wav';
@@ -340,23 +455,55 @@ class TtsService {
   }
 
   void dispose() {
+    if (_isDisposed) return;
     _isDisposed = true;
+
+    // Fail pending work instead of leaving callers waiting forever.
+    for (final state in _pendingRequests.values) {
+      if (!state.completer.isCompleted) {
+        state.completer.complete(null);
+      }
+    }
+    _pendingRequests.clear();
+
+    for (final completer in _modelLoadCompleters.values) {
+      if (!completer.isCompleted) {
+        completer.complete(false);
+      }
+    }
+    _modelLoadCompleters.clear();
+
+    final initCompleter = _isolateInitCompleter;
+    _isolateInitCompleter = null;
+    if (initCompleter != null && !initCompleter.isCompleted) {
+      initCompleter.future.ignore();
+      initCompleter.completeError(StateError('TTS service disposed'));
+    }
+
     _isolateSubscription?.cancel();
+    _isolateSubscription = null;
+    _isolateExitPort?.close();
+    _isolateExitPort = null;
     _isolate?.kill();
     _isolate = null;
     _sendPort = null;
+    _sherpaInitialized = false;
+
     _stateController.close();
+    _instance = null; // Allow a fresh instance if the subsystem is re-opened.
   }
 }
 
 class _GenerationRequestState {
   final Completer<TtsGenerationResult?> completer;
   final void Function(double)? onProgress;
+  final void Function(Uint8List wav, double progress)? onChunk;
   final String? outputPath;
 
   _GenerationRequestState({
     required this.completer,
     this.onProgress,
+    this.onChunk,
     this.outputPath,
   });
 }

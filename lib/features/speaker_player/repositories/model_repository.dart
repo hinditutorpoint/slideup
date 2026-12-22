@@ -133,6 +133,7 @@ class ModelRepository {
       if (localPath != null) model.localPath = localPath;
       if (errorMessage != null) model.errorMessage = errorMessage;
       if (downloadedAt != null) model.downloadedAt = downloadedAt;
+      if (modelFiles != null) model.modelFiles = modelFiles;
       if (isActive != null) model.isActive = isActive;
       await model.save();
     }

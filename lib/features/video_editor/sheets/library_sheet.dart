@@ -925,7 +925,7 @@ class _LibrarySheetState extends ConsumerState<LibrarySheet>
       return Image.file(
         File(item.path),
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _buildPlaceholder(item.type),
+        errorBuilder: (_, _, _) => _buildPlaceholder(item.type),
       );
     } else {
       return _buildPlaceholder(item.type);

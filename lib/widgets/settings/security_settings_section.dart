@@ -158,7 +158,7 @@ class _SecuritySettingsSectionState
             );
           },
         ),
-        const Divider(height: 24),
+        const Divider(height: 12),
         const SettingsSectionHeader(title: 'BROWSER', icon: Icons.shield_outlined),
         ListTile(
           dense: true,

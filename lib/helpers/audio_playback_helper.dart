@@ -1,11 +1,14 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import 'dart:io';
+import '../core/utils/app_messenger.dart';
 import '../models/media_file.dart';
 import '../providers/audio_handler_provider.dart';
 import '../providers/download_providers.dart';
 import '../providers/mini_player_provider.dart';
 import '../providers/media_provider.dart';
+import '../services/database_service.dart';
 import '../features/documents/models/download_task.dart';
 
 class AudioPlaybackHelper {
@@ -17,11 +20,11 @@ class AudioPlaybackHelper {
     int? startIndex,
   }) async {
     try {
+      final stopwatch = Stopwatch()..start();
       // Add to recent
       await ref.read(mediaProvider.notifier).addToRecent(mediaFile);
-
-      // Show mini player
-      ref.read(miniPlayerProvider.notifier).show(mediaFile, playlist);
+      debugPrint('⏱️ [playAudio] addToRecent ${stopwatch.elapsedMilliseconds}ms');
+      stopwatch.reset();
 
       // Get audio handler
       final audioHandler = ref.read(audioHandlerProvider);
@@ -31,7 +34,10 @@ class AudioPlaybackHelper {
           .where((file) => file.type == MediaType.audio)
           .toList();
 
-      if (audioFiles.isEmpty) return;
+      if (audioFiles.isEmpty) {
+        ref.read(miniPlayerProvider.notifier).hide();
+        return;
+      }
 
       // Replace URL sources with their completed local downloads so the
       // player streams from disk instead of the network.
@@ -39,22 +45,59 @@ class AudioPlaybackHelper {
       for (final file in audioFiles) {
         resolved.add(await _resolveDownloadedSource(ref, file));
       }
+      debugPrint(
+        '⏱️ [playAudio] resolveDownloadedSource ${stopwatch.elapsedMilliseconds}ms',
+      );
+      stopwatch.reset();
 
-      // Find index
-      final index =
-          startIndex ??
-          audioFiles.indexWhere((file) => file.id == mediaFile.id);
+      // Find the tapped file's index in the FILTERED list (the caller's
+      // index refers to the original, mixed playlist).
+      final filteredIndex = audioFiles.indexWhere(
+        (file) => file.id == mediaFile.id,
+      );
+      final index = filteredIndex >= 0
+          ? filteredIndex
+          : (startIndex ?? 0).clamp(0, audioFiles.length - 1);
+
+      // Show mini player only once we know there is something to play.
+      ref.read(miniPlayerProvider.notifier).show(mediaFile, playlist);
 
       // Load and play
-      await audioHandler.loadPlaylist(
-        resolved,
-        initialIndex: index >= 0 ? index : 0,
+      await audioHandler.loadPlaylist(resolved, initialIndex: index);
+      debugPrint(
+        '⏱️ [playAudio] loadPlaylist ${stopwatch.elapsedMilliseconds}ms',
       );
+      stopwatch.reset();
+
+      // "Ask to Resume Last Position" also applies to audio.
+      final resumeMs = await _resumePositionMs(mediaFile);
+      if (resumeMs != null && resumeMs > 0) {
+        await audioHandler.seek(Duration(milliseconds: resumeMs));
+      }
 
       await audioHandler.play();
+      debugPrint('⏱️ [playAudio] play ${stopwatch.elapsedMilliseconds}ms');
     } catch (e) {
       debugPrint('Error playing audio: $e');
+      showAppSnackBar('Unable to play "${mediaFile.name}"');
       ref.read(miniPlayerProvider.notifier).hide();
+    }
+  }
+
+  /// Saved playback position for [file] when the user enabled
+  /// "Ask to Resume Last Position", else null.
+  static Future<int?> _resumePositionMs(MediaFile file) async {
+    try {
+      final box = Hive.box('settings');
+      final enabled =
+          box.get('askResumeLastPosition', defaultValue: false) as bool;
+      if (!enabled) return null;
+      final record = await DatabaseService.instance.getPlaybackRecordByPath(
+        file.path,
+      );
+      return record?.lastPosition;
+    } catch (_) {
+      return null;
     }
   }
 

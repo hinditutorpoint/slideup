@@ -4,14 +4,17 @@ import 'dart:ui';
 
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/return_code.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../../core/utils/device_capability_service.dart';
 import '../../../core/utils/download_location_helper.dart';
 import '../../../navigation_service.dart';
+import '../../../providers/settings_provider.dart';
 import '../../../screens/settings_screen.dart';
 import '../../../services/saf_service.dart';
 import '../../ai_models/models/ai_model_spec.dart';
@@ -41,6 +44,31 @@ ScaffoldMessengerState? _rootScaffoldMessenger() {
   return ScaffoldMessenger.maybeOf(ctx);
 }
 
+void _showAiToast(String msg, {int ms = 1800}) {
+  final messenger = _rootScaffoldMessenger();
+  if (messenger == null) return;
+  messenger
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(milliseconds: ms),
+      ),
+    );
+}
+
+String? _aiLocalVideoPath(ProviderContainer container) {
+  final p = container.read(videoPlayerProvider).currentUrl;
+  if (p.isEmpty ||
+      p.startsWith('http://') ||
+      p.startsWith('https://') ||
+      !File(p).existsSync()) {
+    return null;
+  }
+  return p;
+}
+
 void _openAiSettings() {
   final navigator = rootNavigatorKey.currentState;
   if (navigator == null) return;
@@ -50,8 +78,57 @@ void _openAiSettings() {
 /// Persistent session state for Video Player AI toggles so live filters and
 /// monitors keep running even after closing the bottom sheet.
 class _VideoAiRuntime {
-  _VideoAiRuntime._();
+  _VideoAiRuntime._() {
+    void syncAggregates() {
+      final active = enhanceNotifier.value ||
+          dialogueNotifier.value ||
+          noiseNotifier.value ||
+          silenceNotifier.value ||
+          StreamingCaptionService.instance.isRunning.value ||
+          busyToggles.value.isNotEmpty;
+      if (anyAiActive.value != active) anyAiActive.value = active;
+      final busy = busyToggles.value.isNotEmpty;
+      if (anyAiBusy.value != busy) anyAiBusy.value = busy;
+    }
+
+    for (final notifier in <ValueListenable<bool>>[
+      enhanceNotifier,
+      dialogueNotifier,
+      noiseNotifier,
+      silenceNotifier,
+      StreamingCaptionService.instance.isRunning,
+    ]) {
+      notifier.addListener(syncAggregates);
+    }
+    busyToggles.addListener(syncAggregates);
+  }
+
   static final _VideoAiRuntime instance = _VideoAiRuntime._();
+
+  /// Keys of bottom-toolbar AI toggles currently initializing/working.
+  /// A set allows more than one quick toggle to show progress at once.
+  final ValueNotifier<Set<String>> busyToggles =
+      ValueNotifier<Set<String>>(<String>{});
+
+  /// Aggregated state for the toolbar's "AI" pill: true if any AI toggle is
+  /// ON or any quick toggle is initializing.
+  final ValueNotifier<bool> anyAiActive = ValueNotifier<bool>(false);
+
+  /// True while at least one quick AI toggle is initializing/working.
+  final ValueNotifier<bool> anyAiBusy = ValueNotifier<bool>(false);
+
+  void setToggleBusy(String key, bool busy) {
+    final next = Set<String>.from(busyToggles.value);
+    if (busy) {
+      next.add(key);
+    } else {
+      next.remove(key);
+    }
+    if (next.length != busyToggles.value.length ||
+        !next.containsAll(busyToggles.value)) {
+      busyToggles.value = next;
+    }
+  }
 
   /// Label of the one long-running AI task currently running, or null.
   /// Drives the compact top-of-player spinner so work can continue after the
@@ -83,6 +160,63 @@ class _VideoAiRuntime {
 
   final ValueNotifier<bool> enhanceNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<bool> dialogueNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> noiseNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> silenceNotifier = ValueNotifier<bool>(false);
+
+  /// Shared silence detector used by both the AI sheet and the player's
+  /// bottom toolbar quick toggles.
+  Future<List<({Duration start, Duration end})>?> detectSilences(
+    String videoPath, {
+    int maxSeconds = 0,
+  }) async {
+    final cached = cachedSilences[videoPath];
+    if (cached != null && maxSeconds == 0) return cached;
+
+    final args = <String>[
+      '-i',
+      videoPath,
+      if (maxSeconds > 0) ...['-t', '$maxSeconds'],
+      '-vn',
+      '-af',
+      'silencedetect=noise=-32dB:d=1.2',
+      '-f',
+      'null',
+      '-',
+    ];
+    final session = await FFmpegKit.executeWithArgumentsAsync(args);
+    setActiveScanSession(session.getSessionId());
+    try {
+      final rc = await session.getReturnCode();
+      if (ReturnCode.isCancel(rc)) return null;
+      final logs = await session.getAllLogsAsString() ?? '';
+      final startRe = RegExp(r'silence_start:\s*([0-9.]+)');
+      final endRe = RegExp(r'silence_end:\s*([0-9.]+)');
+      final starts = startRe
+          .allMatches(logs)
+          .map((m) => double.tryParse(m.group(1) ?? '') ?? 0)
+          .toList();
+      final ends = endRe
+          .allMatches(logs)
+          .map((m) => double.tryParse(m.group(1) ?? '') ?? 0)
+          .toList();
+      final gaps = <({Duration start, Duration end})>[];
+      final n = starts.length < ends.length ? starts.length : ends.length;
+      for (int i = 0; i < n; i++) {
+        if (ends[i] > starts[i] + 1.0) {
+          gaps.add((
+            start: Duration(milliseconds: (starts[i] * 1000).round()),
+            end: Duration(milliseconds: (ends[i] * 1000).round()),
+          ));
+        }
+      }
+      if (maxSeconds == 0) {
+        cacheSilences(videoPath, gaps);
+      }
+      return gaps;
+    } finally {
+      setActiveScanSession(null);
+    }
+  }
 
   final Map<String, List<CaptionSegment>> cachedCaptions = {};
   final Map<String, List<({Duration start, Duration end})>> cachedSilences = {};
@@ -165,6 +299,7 @@ class _VideoAiRuntime {
         _silenceTimer?.cancel();
         _silenceTimer = null;
         silenceSkip = false;
+        silenceNotifier.value = false;
         return;
       }
       if (!state.isPlaying || _seekingSilence) return;
@@ -351,6 +486,25 @@ class VideoPlayerAiToolsSheet extends ConsumerStatefulWidget {
   static Map<String, List<CaptionSegment>> get cachedCaptions =>
       _VideoAiRuntime.instance.cachedCaptions;
 
+  /// Busy-state keys used by the bottom horizontal AI quick toggles.
+  static const String busyKeyEnhance = 'enhance';
+  static const String busyKeyDialogue = 'dialogue';
+  static const String busyKeyNoise = 'noise';
+  static const String busyKeySilence = 'silence';
+  static const String busyKeyCaptions = 'captions';
+
+  /// Set of busy quick-toggle keys (drives per-button progress spinners).
+  static ValueListenable<Set<String>> get busyToggles =>
+      _VideoAiRuntime.instance.busyToggles;
+
+  /// True when any AI toggle is ON or initializing (drives the "AI" pill).
+  static ValueListenable<bool> get anyAiActiveNotifier =>
+      _VideoAiRuntime.instance.anyAiActive;
+
+  /// True when any AI quick toggle is initializing (drives "AI" pill spinner).
+  static ValueListenable<bool> get anyAiBusyNotifier =>
+      _VideoAiRuntime.instance.anyAiBusy;
+
   static ValueNotifier<bool> get enhanceNotifier =>
       _VideoAiRuntime.instance.enhanceNotifier;
 
@@ -359,25 +513,161 @@ class VideoPlayerAiToolsSheet extends ConsumerStatefulWidget {
 
   static Future<void> toggleEnhance(WidgetRef ref) async {
     final rt = _VideoAiRuntime.instance;
-    final next = !rt.enhanceQuality;
-    rt.enhanceQuality = next;
-    rt.enhanceNotifier.value = next;
-    final ok = await ref
-        .read(videoPlayerProvider.notifier)
-        .setVideoEnhance(next);
-    if (!ok && next) {
-      rt.enhanceQuality = false;
-      rt.enhanceNotifier.value = false;
+    rt.setToggleBusy(busyKeyEnhance, true);
+    try {
+      final next = !rt.enhanceQuality;
+      rt.enhanceQuality = next;
+      rt.enhanceNotifier.value = next;
+      final ok = await ref
+          .read(videoPlayerProvider.notifier)
+          .setVideoEnhance(next);
+      if (!ok && next) {
+        rt.enhanceQuality = false;
+        rt.enhanceNotifier.value = false;
+      }
+    } finally {
+      rt.setToggleBusy(busyKeyEnhance, false);
     }
   }
 
   static Future<void> toggleDialogue(WidgetRef ref) async {
     final rt = _VideoAiRuntime.instance;
-    final next = !rt.dialogueBoost;
-    rt.dialogueBoost = next;
-    rt.dialogueNotifier.value = next;
-    await rt.applyAudioEnhancement(ref);
+    rt.setToggleBusy(busyKeyDialogue, true);
+    try {
+      final next = !rt.dialogueBoost;
+      rt.dialogueBoost = next;
+      rt.dialogueNotifier.value = next;
+      await rt.applyAudioEnhancement(ref);
+    } finally {
+      rt.setToggleBusy(busyKeyDialogue, false);
+    }
   }
+
+  static ValueNotifier<bool> get noiseNotifier =>
+      _VideoAiRuntime.instance.noiseNotifier;
+
+  static ValueNotifier<bool> get silenceNotifier =>
+      _VideoAiRuntime.instance.silenceNotifier;
+
+  static ValueNotifier<bool> get liveCaptionsNotifier =>
+      StreamingCaptionService.instance.isRunning;
+
+  /// One-tap Soft Volume Trim toggle for the player's bottom toolbar.
+  static Future<void> toggleNoiseReduction(WidgetRef ref) async {
+    final rt = _VideoAiRuntime.instance;
+    rt.setToggleBusy(busyKeyNoise, true);
+    try {
+      final next = !rt.noiseReduction;
+      rt.noiseReduction = next;
+      rt.noiseNotifier.value = next;
+      HapticFeedback.selectionClick();
+      await rt.applyAudioEnhancement(ref);
+      _showAiToast(
+        next
+            ? 'Soft Volume Trim ON (lowers playback volume)'
+            : 'Soft Volume Trim OFF',
+        ms: 2400,
+      );
+    } finally {
+      rt.setToggleBusy(busyKeyNoise, false);
+    }
+  }
+
+  /// One-tap Smart Silence Skip toggle for the player's bottom toolbar.
+  static Future<void> toggleSilenceSkip(ProviderContainer container) async {
+    final rt = _VideoAiRuntime.instance;
+    HapticFeedback.selectionClick();
+    rt.setToggleBusy(busyKeySilence, true);
+    try {
+      if (!rt.silenceSkip) {
+        if (rt.isScanningSilence) {
+          rt.cancelSilenceScan();
+          _showAiToast('Silence scan cancelled');
+          return;
+        }
+        final videoPath = _aiLocalVideoPath(container);
+        if (videoPath == null) {
+          _showAiToast('Silence Skip works on local video files.');
+          return;
+        }
+        if (!rt.startTask('Scanning silent pauses...')) {
+          _showAiToast('Another AI task is already running.', ms: 2000);
+          return;
+        }
+        try {
+          final gaps = await rt.detectSilences(videoPath);
+          if (gaps == null) return; // Cancelled.
+          if (gaps.isEmpty) {
+            _showAiToast('No long silent pauses found.');
+            return;
+          }
+          rt.silenceSkip = true;
+          rt.silenceNotifier.value = true;
+          rt.startSilenceMonitor(container, videoPath);
+          _showAiToast('Silence Skip ON (${gaps.length} pauses)');
+        } catch (e) {
+          _showAiToast('Silence Skip failed: $e', ms: 2400);
+        } finally {
+          rt.finishTask();
+        }
+        return;
+      }
+      rt.silenceSkip = false;
+      rt.silenceNotifier.value = false;
+      rt.stopSilenceMonitor();
+      _showAiToast('Silence Skip OFF');
+    } finally {
+      rt.setToggleBusy(busyKeySilence, false);
+    }
+  }
+
+  /// One-tap Live Captions toggle for the player's bottom toolbar.
+  static Future<void> toggleLiveCaptions(ProviderContainer container) async {
+    final service = StreamingCaptionService.instance;
+    HapticFeedback.selectionClick();
+    if (service.isRunning.value) {
+      setQuickToggleBusy(busyKeyCaptions, true);
+      try {
+        await service.stop(flush: true);
+      } finally {
+        setQuickToggleBusy(busyKeyCaptions, false);
+      }
+      return;
+    }
+    final videoPath = _aiLocalVideoPath(container);
+    if (videoPath == null) {
+      _showAiToast('Live Captions work on local video files.');
+      return;
+    }
+    setQuickToggleBusy(busyKeyCaptions, true);
+    try {
+      final started = await service.start(
+        videoPath: videoPath,
+        position: () => container.read(videoPlayerProvider).position,
+        currentPath: () => container.read(videoPlayerProvider).currentUrl,
+        isPlaying: () => container.read(videoPlayerProvider).isPlaying,
+        preferMultilingual: container
+            .read(settingsProvider)
+            .preferMultilingualLiveCaptions,
+      );
+      if (!started) {
+        _showAiToast(
+          'Download a Live Captions model in Settings → AI Models '
+          '(Instant English, or Hindi + 40 Languages), or use Auto Subtitles.',
+          ms: 3000,
+        );
+        return;
+      }
+      _showAiToast('Live captions ON (offline)');
+    } finally {
+      setQuickToggleBusy(busyKeyCaptions, false);
+    }
+  }
+
+  /// Public busy-state setter so the bottom sheet's own long-running toggles
+  /// can drive the toolbar buttons' progress indicators too.
+  static void setQuickToggleBusy(String key, bool busy) =>
+      _VideoAiRuntime.instance.setToggleBusy(key, busy);
 
   @override
   ConsumerState<VideoPlayerAiToolsSheet> createState() =>
@@ -563,23 +853,32 @@ class _VideoPlayerAiToolsSheetState
       return;
     }
     final container = _container;
-    final started = await service.start(
-      videoPath: videoPath,
-      position: () => container.read(videoPlayerProvider).position,
-      currentPath: () => container.read(videoPlayerProvider).currentUrl,
-      isPlaying: () => container.read(videoPlayerProvider).isPlaying,
-    );
-    // Model preparation can take a while; the sheet may have been dismissed.
-    if (!mounted) return;
-    if (!started) {
-      _toast(
-        'Streaming model not ready. Generating subtitles in the background…',
-        ms: 2600,
+    _rt.setToggleBusy(VideoPlayerAiToolsSheet.busyKeyCaptions, true);
+    try {
+      final started = await service.start(
+        videoPath: videoPath,
+        position: () => container.read(videoPlayerProvider).position,
+        currentPath: () => container.read(videoPlayerProvider).currentUrl,
+        isPlaying: () => container.read(videoPlayerProvider).isPlaying,
+        preferMultilingual: container
+            .read(settingsProvider)
+            .preferMultilingualLiveCaptions,
       );
-      await _generateAutoSubtitles();
-      return;
+      // Model preparation can take a while; the sheet may have been dismissed.
+      if (!mounted) return;
+      if (!started) {
+        _toast(
+          'Download a Live Captions model in Settings → AI Models '
+          '(Instant English, or Hindi + 40 Languages). Generating subtitles…',
+          ms: 3000,
+        );
+        await _generateAutoSubtitles();
+        return;
+      }
+      _toast('Live captions ON (offline)', ms: 1800);
+    } finally {
+      _rt.setToggleBusy(VideoPlayerAiToolsSheet.busyKeyCaptions, false);
     }
-    _toast('Live captions ON (offline)', ms: 1800);
   }
 
   // ── Tool 2: Transcript Search ─────────────────────────────────────────────
@@ -641,26 +940,47 @@ class _VideoPlayerAiToolsSheetState
 
   Future<void> _toggleDialogueBoost(bool value) async {
     HapticFeedback.selectionClick();
-    setState(() => _rt.dialogueBoost = value);
-    _rt.dialogueNotifier.value = value;
-    await _applyLiveAudioFilters();
-    _toast('Dialogue Gain ${value ? 'ON (volume up)' : 'OFF'}');
+    _rt.setToggleBusy(VideoPlayerAiToolsSheet.busyKeyDialogue, true);
+    try {
+      setState(() => _rt.dialogueBoost = value);
+      _rt.dialogueNotifier.value = value;
+      await _applyLiveAudioFilters();
+      _toast('Dialogue Gain ${value ? 'ON (volume up)' : 'OFF'}');
+    } finally {
+      _rt.setToggleBusy(VideoPlayerAiToolsSheet.busyKeyDialogue, false);
+    }
   }
 
   Future<void> _toggleNoiseReduction(bool value) async {
     HapticFeedback.selectionClick();
-    setState(() => _rt.noiseReduction = value);
-    await _applyLiveAudioFilters();
-    _toast(
-      value
-          ? 'Soft Volume Trim ON (lowers playback volume)'
-          : 'Soft Volume Trim OFF',
-      ms: 2400,
-    );
+    _rt.setToggleBusy(VideoPlayerAiToolsSheet.busyKeyNoise, true);
+    try {
+      setState(() => _rt.noiseReduction = value);
+      _rt.noiseNotifier.value = value;
+      await _applyLiveAudioFilters();
+      _toast(
+        value
+            ? 'Soft Volume Trim ON (lowers playback volume)'
+            : 'Soft Volume Trim OFF',
+        ms: 2400,
+      );
+    } finally {
+      _rt.setToggleBusy(VideoPlayerAiToolsSheet.busyKeyNoise, false);
+    }
   }
 
   Future<void> _openUpscalerPicker() async {
     HapticFeedback.selectionClick();
+    await DeviceCapabilityService.instance.ensureDetected(
+      enabled: ref.read(settingsProvider).autoLowEndMode,
+    );
+    if (DeviceCapabilityService.instance.isLowEnd) {
+      _toast(
+        'AI Upscaler is disabled on this device (Low-End Mode).',
+        ms: 2600,
+      );
+      return;
+    }
     final specs = AiModelSpec.catalog
         .where((m) => m.category == AiModelCategory.upscaling)
         .toList();
@@ -904,19 +1224,24 @@ class _VideoPlayerAiToolsSheetState
 
   Future<void> _toggleEnhanceQuality(bool value) async {
     HapticFeedback.selectionClick();
-    setState(() => _rt.enhanceQuality = value);
-    _rt.enhanceNotifier.value = value;
-    final ok = await ref
-        .read(videoPlayerProvider.notifier)
-        .setVideoEnhance(value);
-    if (!ok && value) {
-      setState(() => _rt.enhanceQuality = false);
-      _rt.enhanceNotifier.value = false;
-      await ref.read(videoPlayerProvider.notifier).setVideoEnhance(false);
-      _toast('Enhance Quality is not supported by this video output.');
-      return;
+    _rt.setToggleBusy(VideoPlayerAiToolsSheet.busyKeyEnhance, true);
+    try {
+      setState(() => _rt.enhanceQuality = value);
+      _rt.enhanceNotifier.value = value;
+      final ok = await ref
+          .read(videoPlayerProvider.notifier)
+          .setVideoEnhance(value);
+      if (!ok && value) {
+        setState(() => _rt.enhanceQuality = false);
+        _rt.enhanceNotifier.value = false;
+        await ref.read(videoPlayerProvider.notifier).setVideoEnhance(false);
+        _toast('Enhance Quality is not supported by this video output.');
+        return;
+      }
+      _toast('Enhance Quality ${value ? 'ON' : 'OFF'}');
+    } finally {
+      _rt.setToggleBusy(VideoPlayerAiToolsSheet.busyKeyEnhance, false);
     }
-    _toast('Enhance Quality ${value ? 'ON' : 'OFF'}');
   }
 
   // ── Helper: Detect silent gaps via FFmpeg silencedetect ──────────────────
@@ -924,61 +1249,15 @@ class _VideoPlayerAiToolsSheetState
   Future<List<({Duration start, Duration end})>?> _detectSilences(
     String videoPath, {
     int maxSeconds = 0,
-  }) async {
-    final cached = _rt.cachedSilences[videoPath];
-    if (cached != null && maxSeconds == 0) return cached;
-
-    final args = <String>[
-      '-i',
-      videoPath,
-      if (maxSeconds > 0) ...['-t', '$maxSeconds'],
-      '-vn',
-      '-af',
-      'silencedetect=noise=-32dB:d=1.2',
-      '-f',
-      'null',
-      '-',
-    ];
-    final session = await FFmpegKit.executeWithArgumentsAsync(args);
-    _rt.setActiveScanSession(session.getSessionId());
-    try {
-      final rc = await session.getReturnCode();
-      if (ReturnCode.isCancel(rc)) return null;
-      final logs = await session.getAllLogsAsString() ?? '';
-      final startRe = RegExp(r'silence_start:\s*([0-9.]+)');
-      final endRe = RegExp(r'silence_end:\s*([0-9.]+)');
-      final starts = startRe
-          .allMatches(logs)
-          .map((m) => double.tryParse(m.group(1) ?? '') ?? 0)
-          .toList();
-      final ends = endRe
-          .allMatches(logs)
-          .map((m) => double.tryParse(m.group(1) ?? '') ?? 0)
-          .toList();
-      final gaps = <({Duration start, Duration end})>[];
-      final n = starts.length < ends.length ? starts.length : ends.length;
-      for (int i = 0; i < n; i++) {
-        if (ends[i] > starts[i] + 1.0) {
-          gaps.add((
-            start: Duration(milliseconds: (starts[i] * 1000).round()),
-            end: Duration(milliseconds: (ends[i] * 1000).round()),
-          ));
-        }
-      }
-      if (maxSeconds == 0) {
-        _rt.cacheSilences(videoPath, gaps);
-      }
-      return gaps;
-    } finally {
-      _rt.setActiveScanSession(null);
-    }
-  }
+  }) =>
+      _rt.detectSilences(videoPath, maxSeconds: maxSeconds);
 
   // ── Tool 6: Smart Silence Skip ────────────────────────────────────────────
   Future<void> _toggleSilenceSkip(bool value) async {
     if (!value) {
       HapticFeedback.selectionClick();
       setState(() => _rt.silenceSkip = false);
+      _rt.silenceNotifier.value = false;
       _rt.stopSilenceMonitor();
       _toast('Silence Skip OFF');
       return;
@@ -996,6 +1275,7 @@ class _VideoPlayerAiToolsSheetState
     }
     final container = _container;
     if (!_beginBackgroundTask('Scanning silent pauses...')) return;
+    _rt.setToggleBusy(VideoPlayerAiToolsSheet.busyKeySilence, true);
     try {
       final gaps = await _detectSilences(videoPath);
       if (gaps == null) return; // Cancelled.
@@ -1004,11 +1284,13 @@ class _VideoPlayerAiToolsSheetState
         return;
       }
       _rt.silenceSkip = true;
+      _rt.silenceNotifier.value = true;
       _rt.startSilenceMonitor(container, videoPath);
       _toast('Silence Skip ON (${gaps.length} pauses)');
     } catch (e) {
       _toast('Silence scan failed: $e');
     } finally {
+      _rt.setToggleBusy(VideoPlayerAiToolsSheet.busyKeySilence, false);
       _rt.finishTask();
     }
   }
@@ -1323,7 +1605,7 @@ class _VideoPlayerAiToolsSheetState
                 Flexible(
                   child: ValueListenableBuilder<String?>(
                     valueListenable: _rt.taskStatus,
-                    builder: (context, _, __) => ListView(
+                    builder: (context, _, _) => ListView(
                       shrinkWrap: true,
                       padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
                       children: [
@@ -1332,7 +1614,7 @@ class _VideoPlayerAiToolsSheetState
                           icon: Icons.subtitles_outlined,
                           accent: const Color(0xFF5B8CFF),
                           title: 'Auto Subtitles',
-                          subtitle: 'Generate offline .srt captions',
+                          subtitle: 'Offline .srt captions, 99 languages',
                           onTap: _generateAutoSubtitles,
                         ),
                         ValueListenableBuilder<bool>(
@@ -1342,8 +1624,11 @@ class _VideoPlayerAiToolsSheetState
                             icon: Icons.mic_rounded,
                             accent: const Color(0xFFF59E0B),
                             title: 'Live Captions',
-                            subtitle:
-                                'Real-time streaming captions while playing',
+                            subtitle: ref
+                                    .watch(settingsProvider)
+                                    .preferMultilingualLiveCaptions
+                                ? 'Multi-language (Hindi + 40) low-CPU live captions'
+                                : 'Instant real-time English captions',
                             value: running,
                             onChanged: _toggleLiveCaptions,
                           ),

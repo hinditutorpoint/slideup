@@ -158,21 +158,23 @@ class TtsCacheRepository {
     await _ensureInitialized();
 
     try {
-      final cache = _box!.values.firstWhere(
-        (c) =>
-            c.bookId == bookId &&
-            c.pageNumber == pageNumber &&
-            c.modelId == modelId &&
-            c.speed == speed &&
-            c.speakerId == speakerId,
-      );
-
-      final file = File(cache.filePath);
-      if (await file.exists()) {
-        // Update last used time
-        final updated = cache.copyWith(lastUsedAt: DateTime.now());
-        await _box!.put(cache.textHash, updated);
-        return updated;
+      for (final cache in _box!.values) {
+        if (cache.bookId == bookId &&
+            cache.pageNumber == pageNumber &&
+            cache.modelId == modelId &&
+            cache.speed == speed &&
+            cache.speakerId == speakerId) {
+          final file = File(cache.filePath);
+          if (await file.exists()) {
+            // Update last used time
+            final updated = cache.copyWith(lastUsedAt: DateTime.now());
+            await _box!.put(cache.textHash, updated);
+            return updated;
+          }
+          // Remove the stale entry whose audio file no longer exists.
+          await _box!.delete(cache.textHash);
+          break;
+        }
       }
     } catch (_) {}
 
@@ -689,6 +691,43 @@ class TtsCacheRepository {
       debugPrint(
         '[TtsCacheRepository] Cleanup complete: $currentSize bytes, $currentEntries entries',
       );
+    }
+
+    // The audiobooks/ tree duplicates cached chapter audio and is never
+    // touched by cache eviction, so prune old files here as well.
+    await _pruneAudiobookFiles();
+  }
+
+  /// Deletes old generated audiobook WAVs (duplicates of tts_cache entries).
+  Future<void> _pruneAudiobookFiles() async {
+    final bases = <String>{};
+    try {
+      final ext = await getExternalStorageDirectory();
+      if (ext != null) bases.add(ext.path);
+    } catch (_) {}
+    try {
+      bases.add((await getApplicationDocumentsDirectory()).path);
+    } catch (_) {}
+
+    final cutoff = DateTime.now().subtract(const Duration(days: 30));
+    var removed = 0;
+
+    for (final base in bases) {
+      final dir = Directory('$base/audiobooks');
+      if (!await dir.exists()) continue;
+      await for (final entity in dir.list(recursive: true)) {
+        if (entity is! File || !entity.path.endsWith('.wav')) continue;
+        try {
+          if ((await entity.stat()).modified.isBefore(cutoff)) {
+            await entity.delete();
+            removed++;
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (removed > 0) {
+      debugPrint('[TtsCacheRepository] Pruned $removed old audiobook files');
     }
   }
 

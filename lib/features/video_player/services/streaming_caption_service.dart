@@ -15,7 +15,9 @@ import '../../ai_models/services/model_archive_extractor.dart';
 import 'pcm_ring_buffer.dart';
 
 /// Streams the audio of a locally playing video into an on-device sherpa-onnx
-/// streaming recognizer and publishes partial/final captions.
+/// recognizer and publishes partial/final captions. Uses either the instant
+/// English Zipformer streaming model or, when downloaded, the multilingual
+/// Dolphin CTC model in low-CPU playhead-paced chunks (Hindi + 40 languages).
 ///
 /// The pipeline is fully offline: the WAV is decoded once with FFmpeg, then
 /// samples are paced against the player position into a bounded drop-oldest
@@ -23,6 +25,17 @@ import 'pcm_ring_buffer.dart';
 /// inference never blocks the UI thread. When the recognizer falls behind,
 /// [PcmRingBuffer] discards stale audio instead of letting captions queue past
 /// the end of the video.
+enum _CaptionBackend { englishZipformer, multilingualDolphin }
+
+typedef _CaptionModel = ({
+  _CaptionBackend backend,
+  String encoder,
+  String decoder,
+  String joiner,
+  String tokens,
+  int threads,
+});
+
 class StreamingCaptionService {
   StreamingCaptionService._();
 
@@ -78,6 +91,15 @@ class StreamingCaptionService {
   Future<void>? _stopFuture;
   bool _workerDone = false;
 
+  /// Active engine: instant English Zipformer or chunked multilingual Dolphin.
+  _CaptionBackend _backend = _CaptionBackend.englishZipformer;
+
+  /// Chunked Dolphin state. Decoding is paced by playback position so a
+  /// low-end phone never builds a backlog of audio waiting to be transcribed.
+  int _dolphinNextSample = 0;
+  int _dolphinChunkSamples = _sampleRate * 4;
+  int _dolphinCooldownUntilMs = 0;
+
   static int get _threads {
     final cores = Platform.numberOfProcessors;
     return cores <= 1 ? 1 : (cores - 1).clamp(2, 4);
@@ -101,10 +123,11 @@ class StreamingCaptionService {
     bool Function()? isPlaying,
     bool translateToHindi = false,
     Future<String?> Function(String english)? translateFinal,
+    bool preferMultilingual = false,
   }) async {
     await stop();
 
-    final model = await _prepareModel();
+    final model = await _prepareModel(preferMultilingual);
     if (model == null) {
       debugPrint(
         '🎙️ Streaming captions unavailable: no streaming model prepared.',
@@ -144,10 +167,15 @@ class StreamingCaptionService {
     _finalSeq = 0;
     _lastLoggedDroppedSamples = 0;
     _workerDone = false;
+    _backend = model.backend;
+    _dolphinNextSample = 0;
+    _dolphinChunkSamples = _sampleRate * 4;
+    _dolphinCooldownUntilMs = 0;
 
     final int8 = model.encoder.toLowerCase().endsWith('.int8.onnx');
     debugPrint(
-      '🎙️ Streaming captions: ${int8 ? 'INT8' : 'FP32'} model, '
+      '🎙️ Streaming captions: ${model.backend.name}, '
+      '${int8 ? 'INT8' : 'FP32'} model, '
       'threads=${model.threads}, pcm=${pcm.length ~/ _sampleRate}s',
     );
 
@@ -166,9 +194,10 @@ class StreamingCaptionService {
 
     try {
       _worker = await Isolate.spawn<List<Object?>>(
-        _streamingCaptionEntry,
+        _captionWorkerEntry,
         <Object?>[
           receivePort.sendPort,
+          model.backend.index,
           model.encoder,
           model.decoder,
           model.joiner,
@@ -263,6 +292,9 @@ class StreamingCaptionService {
     _sessionVideoPath = null;
     _lastLoggedDroppedSamples = 0;
     _workerDone = false;
+    _dolphinNextSample = 0;
+    _dolphinChunkSamples = _sampleRate * 4;
+    _dolphinCooldownUntilMs = 0;
 
     final wav = _wavPath;
     _wavPath = null;
@@ -274,42 +306,108 @@ class StreamingCaptionService {
     if (hadSession) debugPrint('🎙️ Streaming captions stopped');
   }
 
-  Future<
-    ({
-      String encoder,
-      String decoder,
-      String joiner,
-      String tokens,
-      int threads,
-    })?
-  >
-  _prepareModel() async {
+  Future<_CaptionModel?> _prepareModel(bool preferMultilingual) async {
     final manager = AiModelManager.instance;
     final modelsDir = await manager.getModelsDirectory();
-    final extractDir = ModelArchiveExtractor.extractDirPath(
-      modelId: 'auto_captions_streaming',
-      modelsDirPath: modelsDir.path,
-    );
 
-    ({String encoder, String decoder, String joiner, String tokens})? files;
-    final archive = await manager.getLocalPathIfDownloaded(
-      'auto_captions_streaming',
+    Future<({String model, String tokens})?> dolphin() =>
+        _prepareDolphinModel(manager, modelsDir.path);
+
+    Future<
+      ({String encoder, String decoder, String joiner, String tokens})?
+    >
+    zipformer() async {
+      final extractDir = ModelArchiveExtractor.extractDirPath(
+        modelId: 'auto_captions_streaming',
+        modelsDirPath: modelsDir.path,
+      );
+      final archive = await manager.getLocalPathIfDownloaded(
+        'auto_captions_streaming',
+      );
+      ({String encoder, String decoder, String joiner, String tokens})? files;
+      if (archive != null) {
+        files = await ModelArchiveExtractor.ensureStreamingExtractedIsolated(
+          archivePath: archive,
+          extractDir: extractDir,
+        );
+      }
+      return files ?? ModelArchiveExtractor.findStreamingFiles(extractDir);
+    }
+
+    // Dolphin covers 40 Eastern languages (Hindi, Tamil, Telugu, ...) but not
+    // English, so the instant Zipformer remains the default unless the user
+    // enables multilingual live captions in Settings.
+    Future<_CaptionModel?> pick() async {
+      if (preferMultilingual) {
+        final d = await dolphin();
+        if (d != null) {
+          return (
+            backend: _CaptionBackend.multilingualDolphin,
+            encoder: d.model,
+            decoder: '',
+            joiner: '',
+            tokens: d.tokens,
+            threads: 1,
+          );
+        }
+        final z = await zipformer();
+        if (z != null) {
+          return (
+            backend: _CaptionBackend.englishZipformer,
+            encoder: z.encoder,
+            decoder: z.decoder,
+            joiner: z.joiner,
+            tokens: z.tokens,
+            threads: _threads,
+          );
+        }
+        return null;
+      }
+      final z = await zipformer();
+      if (z != null) {
+        return (
+          backend: _CaptionBackend.englishZipformer,
+          encoder: z.encoder,
+          decoder: z.decoder,
+          joiner: z.joiner,
+          tokens: z.tokens,
+          threads: _threads,
+        );
+      }
+      final d = await dolphin();
+      if (d != null) {
+        return (
+          backend: _CaptionBackend.multilingualDolphin,
+          encoder: d.model,
+          decoder: '',
+          joiner: '',
+          tokens: d.tokens,
+          threads: 1,
+        );
+      }
+      return null;
+    }
+
+    return pick();
+  }
+
+  Future<({String model, String tokens})?> _prepareDolphinModel(
+    AiModelManager manager,
+    String modelsDirPath,
+  ) async {
+    const modelId = 'auto_captions_streaming_multi';
+    final extractDir = ModelArchiveExtractor.extractDirPath(
+      modelId: modelId,
+      modelsDirPath: modelsDirPath,
     );
+    final archive = await manager.getLocalPathIfDownloaded(modelId);
     if (archive != null) {
-      files = await ModelArchiveExtractor.ensureStreamingExtractedIsolated(
+      await ModelArchiveExtractor.ensureDolphinExtractedIsolated(
         archivePath: archive,
         extractDir: extractDir,
       );
     }
-    files ??= ModelArchiveExtractor.findStreamingFiles(extractDir);
-    if (files == null) return null;
-    return (
-      encoder: files.encoder,
-      decoder: files.decoder,
-      joiner: files.joiner,
-      tokens: files.tokens,
-      threads: _threads,
-    );
+    return ModelArchiveExtractor.findDolphinFiles(extractDir);
   }
 
   Future<bool> _extractWav(String inputPath, String outputPath) async {
@@ -403,31 +501,40 @@ class StreamingCaptionService {
       _workerReady = false;
       _feedInFlight = false;
       _lastLoggedDroppedSamples = 0;
+      _dolphinNextSample = targetSample;
+      _dolphinCooldownUntilMs = 0;
       _commandPort?.send(<String, Object?>{'type': 'reset', 'epoch': _epoch});
     } else if (targetSample > _cursorSample) {
       final end = math.min(targetSample, pcm.length);
       if (end > _cursorSample) {
-        final chunk = Float32List(end - _cursorSample);
-        for (var i = 0; i < chunk.length; i++) {
-          chunk[i] = pcm[_cursorSample + i] / 32768.0;
+        if (_backend == _CaptionBackend.englishZipformer) {
+          final chunk = Float32List(end - _cursorSample);
+          for (var i = 0; i < chunk.length; i++) {
+            chunk[i] = pcm[_cursorSample + i] / 32768.0;
+          }
+          ring.add(chunk);
+          final dropped = ring.droppedSamples;
+          if (dropped - _lastLoggedDroppedSamples >= _sampleRate) {
+            debugPrint(
+              '🎙️ Streaming captions lagging: dropped '
+              '${dropped - _lastLoggedDroppedSamples} stale samples '
+              '(total $dropped), keeping audio aligned with playback.',
+            );
+            _lastLoggedDroppedSamples = dropped;
+          }
         }
-        ring.add(chunk);
         _cursorSample = end;
-        final dropped = ring.droppedSamples;
-        if (dropped - _lastLoggedDroppedSamples >= _sampleRate) {
-          debugPrint(
-            '🎙️ Streaming captions lagging: dropped '
-            '${dropped - _lastLoggedDroppedSamples} stale samples '
-            '(total $dropped), keeping audio aligned with playback.',
-          );
-          _lastLoggedDroppedSamples = dropped;
-        }
       }
     }
     _lastPosition = pos;
 
     final playing = isPlaying?.call() ?? true;
     if (!playing) return;
+
+    if (_backend == _CaptionBackend.multilingualDolphin) {
+      _pumpDolphin(targetSample: targetSample, pcmLength: pcm.length, pcm: pcm);
+      return;
+    }
 
     if (_workerReady && !_feedInFlight && ring.isNotEmpty) {
       final chunk = ring.take(_feedChunkSamples);
@@ -450,6 +557,86 @@ class StreamingCaptionService {
       _finishSent = true;
       _commandPort?.send(<String, Object?>{'type': 'finish', 'epoch': _epoch});
     }
+  }
+
+  Float32List _slicePcm(Int16List pcm, int start, int end) {
+    final from = start.clamp(0, pcm.length);
+    final to = end.clamp(from, pcm.length);
+    final out = Float32List(to - from);
+    for (var i = 0; i < out.length; i++) {
+      out[i] = pcm[from + i] / 32768.0;
+    }
+    return out;
+  }
+
+  /// Decodes short, non-overlapping audio windows in a single background
+  /// isolate, strictly behind the playhead. Only one decode is ever in flight
+  /// and a cooldown + adaptive chunk sizing protect low-end phones from jank.
+  void _pumpDolphin({
+    required int targetSample,
+    required int pcmLength,
+    required Int16List pcm,
+  }) {
+    if (!_workerReady || _feedInFlight) return;
+
+    // Never let the caption queue fall more than ~3 chunks behind playback.
+    if (targetSample - _dolphinNextSample > _dolphinChunkSamples * 3) {
+      _dolphinNextSample = (targetSample - _dolphinChunkSamples).clamp(
+        0,
+        pcmLength,
+      );
+    }
+
+    final minChunk = (_sampleRate * 1.5).round();
+    final available = targetSample - _dolphinNextSample;
+    if (available < minChunk || _dolphinNextSample >= pcmLength) {
+      _maybeFinishDolphin(
+        targetSample: targetSample,
+        pcmLength: pcmLength,
+        pcm: pcm,
+      );
+      return;
+    }
+    if (DateTime.now().millisecondsSinceEpoch < _dolphinCooldownUntilMs) return;
+
+    final end = math.min(
+      _dolphinNextSample + _dolphinChunkSamples,
+      pcmLength,
+    );
+    final start = _dolphinNextSample;
+    if (end - start < minChunk) {
+      _maybeFinishDolphin(
+        targetSample: targetSample,
+        pcmLength: pcmLength,
+        pcm: pcm,
+      );
+      return;
+    }
+
+    final samples = _slicePcm(pcm, start, end);
+    _dolphinNextSample = end;
+    _workerReady = false;
+    _feedInFlight = true;
+    _commandPort?.send(<String, Object?>{
+      'type': 'feed',
+      'samples': samples,
+      'epoch': _epoch,
+    });
+  }
+
+  void _maybeFinishDolphin({
+    required int targetSample,
+    required int pcmLength,
+    required Int16List pcm,
+  }) {
+    if (_finishSent || !_workerReady || _feedInFlight) return;
+    if (targetSample < pcmLength || _cursorSample < pcmLength) return;
+    _finishSent = true;
+    _commandPort?.send(<String, Object?>{
+      'type': 'finish',
+      'samples': _slicePcm(pcm, _dolphinNextSample, pcmLength),
+      'epoch': _epoch,
+    });
   }
 
   void _handleWorkerMessage(
@@ -526,13 +713,28 @@ class StreamingCaptionService {
         final audioMs = (message['audioMs'] as num?)?.toDouble() ?? 0;
         final inferMs = (message['inferMs'] as num?)?.toDouble() ?? 0;
         if (audioMs > 0) {
+          final rtf = inferMs / audioMs;
+          if (_backend == _CaptionBackend.multilingualDolphin) {
+            // Keep inference comfortably faster than real time on low-end
+            // SoCs: grow chunks + add a small breathing gap when RTF rises.
+            if (rtf > 0.55) {
+              _dolphinChunkSamples = (_dolphinChunkSamples * 1.25)
+                  .round()
+                  .clamp(_sampleRate * 4, _sampleRate * 8);
+              _dolphinCooldownUntilMs =
+                  DateTime.now().millisecondsSinceEpoch + 120;
+            } else if (rtf < 0.25) {
+              _dolphinChunkSamples = _sampleRate * 4;
+              _dolphinCooldownUntilMs = 0;
+            }
+          }
           _rtfLogCounter++;
           if (_rtfLogCounter % 10 == 0) {
-            final rtf = inferMs / audioMs;
             debugPrint(
               '🎙️ Streaming caption RTF ${rtf.toStringAsFixed(3)} '
               '(infer ${inferMs.toStringAsFixed(0)} ms / '
-              'audio ${audioMs.toStringAsFixed(0)} ms), threads=$threads',
+              'audio ${audioMs.toStringAsFixed(0)} ms), '
+              'backend=${_backend.name}, threads=$threads',
             );
           }
         }
@@ -558,14 +760,24 @@ class StreamingCaptionService {
   }
 }
 
-/// Worker isolate: owns the streaming recognizer for its whole lifetime.
+/// Worker isolate dispatcher: picks the engine matching the prepared model.
+void _captionWorkerEntry(List<Object?> args) {
+  final backendIndex = args[1] as int;
+  if (backendIndex == _CaptionBackend.multilingualDolphin.index) {
+    _dolphinCaptionEntry(args);
+  } else {
+    _streamingCaptionEntry(args);
+  }
+}
+
+/// Worker isolate: owns the English streaming Zipformer recognizer.
 void _streamingCaptionEntry(List<Object?> args) {
   final mainPort = args[0] as SendPort;
-  final encoder = args[1] as String;
-  final decoder = args[2] as String;
-  final joiner = args[3] as String;
-  final tokens = args[4] as String;
-  final threads = args[5] as int;
+  final encoder = args[2] as String;
+  final decoder = args[3] as String;
+  final joiner = args[4] as String;
+  final tokens = args[5] as String;
+  final threads = args[6] as int;
 
   final commandPort = ReceivePort();
   try {
@@ -665,6 +877,95 @@ void _streamingCaptionEntry(List<Object?> args) {
           }
           mainPort.send(<String, Object?>{'type': 'done', 'epoch': epoch});
           stream.free();
+          recognizer.free();
+          commandPort.close();
+      }
+    });
+  } catch (e) {
+    mainPort.send(<String, Object?>{'type': 'error', 'message': '$e'});
+    commandPort.close();
+  }
+}
+
+/// Worker isolate: owns the multilingual Dolphin CTC offline recognizer.
+/// Decodes one short audio chunk at a time on a single CPU thread so playback
+/// stays smooth on low-end phones while supporting Hindi + 40 languages.
+void _dolphinCaptionEntry(List<Object?> args) {
+  final mainPort = args[0] as SendPort;
+  final model = args[2] as String;
+  final tokens = args[5] as String;
+  final threads = args[6] as int;
+
+  final commandPort = ReceivePort();
+  try {
+    sherpa.initBindings();
+    final recognizer = sherpa.OfflineRecognizer(
+      sherpa.OfflineRecognizerConfig(
+        model: sherpa.OfflineModelConfig(
+          dolphin: sherpa.OfflineDolphinModelConfig(model: model),
+          tokens: tokens,
+          numThreads: threads,
+          provider: 'cpu',
+          debug: false,
+        ),
+        decodingMethod: 'greedy_search',
+      ),
+    );
+    var epoch = 0;
+
+    void decodeChunk(Float32List samples, bool finishing) {
+      final audioMs = samples.length * 1000 / 16000;
+      final watch = Stopwatch()..start();
+      if (samples.isNotEmpty) {
+        final stream = recognizer.createStream();
+        stream.acceptWaveform(samples: samples, sampleRate: 16000);
+        recognizer.decode(stream);
+        final text = recognizer.getResult(stream).text.trim();
+        watch.stop();
+        if (text.isNotEmpty) {
+          mainPort.send(<String, Object?>{
+            'type': 'final',
+            'text': text,
+            'epoch': epoch,
+          });
+        }
+        stream.free();
+      } else {
+        watch.stop();
+      }
+      mainPort.send(<String, Object?>{
+        'type': finishing ? 'done' : 'processed',
+        'audioMs': audioMs,
+        'inferMs': watch.elapsedMilliseconds,
+        'threads': threads,
+        'epoch': epoch,
+      });
+    }
+
+    mainPort.send(<String, Object?>{
+      'type': 'ready',
+      'cmd': commandPort.sendPort,
+      'threads': threads,
+    });
+
+    commandPort.listen((message) {
+      if (message is! Map) return;
+      epoch = (message['epoch'] as num?)?.toInt() ?? epoch;
+      switch (message['type']) {
+        case 'feed':
+          decodeChunk(message['samples'] as Float32List, false);
+        case 'reset':
+          mainPort.send(<String, Object?>{
+            'type': 'processed',
+            'audioMs': 0,
+            'inferMs': 0,
+            'epoch': epoch,
+          });
+        case 'finish':
+          decodeChunk(
+            (message['samples'] as Float32List?) ?? Float32List(0),
+            true,
+          );
           recognizer.free();
           commandPort.close();
       }

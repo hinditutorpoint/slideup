@@ -609,14 +609,14 @@ class CompactBookCard extends StatelessWidget {
             ? Image.file(
                 File(book.coverPath!),
                 fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => _coverPlaceholder(),
+                errorBuilder: (_, _, _) => _coverPlaceholder(),
               )
             : book.coverUrl != null
             ? CachedNetworkImage(
                 imageUrl: book.coverUrl!,
                 fit: BoxFit.cover,
-                placeholder: (_, __) => _coverPlaceholder(),
-                errorWidget: (_, __, ___) => _coverPlaceholder(),
+                placeholder: (_, _) => _coverPlaceholder(),
+                errorWidget: (_, _, _) => _coverPlaceholder(),
               )
             : _coverPlaceholder(),
       ),

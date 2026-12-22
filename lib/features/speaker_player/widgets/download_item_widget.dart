@@ -679,7 +679,11 @@ class _DownloadItemWidgetState extends ConsumerState<DownloadItemWidget> {
               ? null
               : () async {
                   setState(() => _isProcessing = true);
-                  await controller.resume(model.id);
+                  try {
+                    await controller.resume(model.id);
+                  } finally {
+                    if (mounted) setState(() => _isProcessing = false);
+                  }
                 },
           icon: Icons.play_arrow,
           label: 'Resume',
@@ -801,7 +805,11 @@ class _DownloadItemWidgetState extends ConsumerState<DownloadItemWidget> {
 
     if (confirmed == true) {
       setState(() => _isProcessing = true);
-      await controller.cancel(model.id);
+      try {
+        await controller.cancel(model.id);
+      } finally {
+        if (mounted) setState(() => _isProcessing = false);
+      }
     }
   }
 

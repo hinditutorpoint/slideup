@@ -397,7 +397,7 @@ class TranslationApiService {
     _activeTranslations[id] = token;
 
     // Detect source language (use title + text for better detection)
-    final combinedText = [if (title != null) title, text].join(' ');
+    final combinedText = [?title, text].join(' ');
     final detection = _detector.detect(combinedText);
     final sourceLang = detection?.code ?? 'en';
     final sourceLangName = detection?.name ?? _detector.getLanguageName('en');

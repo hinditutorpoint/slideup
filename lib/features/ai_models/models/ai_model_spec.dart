@@ -82,40 +82,44 @@ class AiModelSpec {
     AiModelSpec(
       id: 'auto_captions_whisper_multi',
       category: AiModelCategory.captionsMulti,
-      title: 'Auto-Captions (Hindi / Multi)',
+      title: 'Auto Subtitles (99 Languages)',
       modelName: 'Whisper Tiny Multilingual',
-      description: 'Offline captions for Hindi, English & 99 languages.',
+      description:
+          'Batch subtitles for English, Hindi & 99 languages. Also covers English.',
       url:
           'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2',
       fileName: 'sherpa-onnx-whisper-tiny.tar.bz2',
       estimatedBytes: 116203192, // 110.82 MB
-      icon: Icons.translate_rounded,
+      icon: Icons.subtitles_rounded,
       accent: Color(0xFF7B5CFF),
-    ),
-    AiModelSpec(
-      id: 'auto_captions_whisper_tiny',
-      category: AiModelCategory.captions,
-      title: 'Auto-Captions (English)',
-      modelName: 'Whisper Tiny (EN)',
-      description: 'Offline English speech-to-text subtitles for reels.',
-      url:
-          'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2',
-      fileName: 'sherpa-onnx-whisper-tiny.en.tar.bz2',
-      estimatedBytes: 118069658, // 112.60 MB
-      icon: Icons.closed_caption_rounded,
-      accent: Color(0xFF5B8CFF),
     ),
     AiModelSpec(
       id: 'auto_captions_streaming',
       category: AiModelCategory.captions,
-      title: 'Live Captions (Streaming)',
+      title: 'Live Captions · Instant English',
       modelName: 'Streaming Zipformer 20M (INT8)',
-      description: 'Real-time offline captions while a video plays.',
+      description:
+          'Real-time English captions while playing. Download for English videos.',
       url:
           'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2',
       fileName: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2',
       estimatedBytes: 127887156, // 121.96 MB
       icon: Icons.mic_rounded,
+      accent: Color(0xFFF59E0B),
+    ),
+    AiModelSpec(
+      id: 'auto_captions_streaming_multi',
+      category: AiModelCategory.captionsMulti,
+      title: 'Live Captions · Hindi + 40 Languages',
+      modelName: 'Dolphin Base CTC (INT8)',
+      description:
+          'Near-live Hindi, Tamil, Telugu & 40 languages; no English. Enable Multilingual Live Captions.',
+      url:
+          'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-dolphin-base-ctc-multi-lang-int8-2025-04-02.tar.bz2',
+      fileName:
+          'sherpa-onnx-dolphin-base-ctc-multi-lang-int8-2025-04-02.tar.bz2',
+      estimatedBytes: 80671385, // 76.95 MB (verified HTTP 200 Content-Length)
+      icon: Icons.translate_rounded,
       accent: Color(0xFFF59E0B),
     ),
     AiModelSpec(

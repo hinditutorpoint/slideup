@@ -464,7 +464,7 @@ class _BookmarksList extends StatelessWidget {
     return ListView.separated(
       padding: const EdgeInsets.all(8),
       itemCount: bookmarks.length,
-      separatorBuilder: (_, __) => const Divider(height: 1),
+      separatorBuilder: (_, _) => const Divider(height: 1),
       itemBuilder: (context, index) {
         final bookmark = bookmarks[index];
         return Dismissible(

@@ -943,13 +943,13 @@ class _PdfExtractedImagesWidgetState
       return Image.file(
         File(image.filePath!),
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _buildImagePlaceholder(),
+        errorBuilder: (_, _, _) => _buildImagePlaceholder(),
       );
     } else if (image.imageData != null) {
       return Image.memory(
         image.imageData!,
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _buildImagePlaceholder(),
+        errorBuilder: (_, _, _) => _buildImagePlaceholder(),
       );
     } else {
       return _buildImagePlaceholder();
@@ -1659,13 +1659,13 @@ class _ImagePreviewScreenState extends State<_ImagePreviewScreen> {
       return Image.file(
         File(image.filePath!),
         fit: BoxFit.contain,
-        errorBuilder: (_, __, ___) => _buildPlaceholder(),
+        errorBuilder: (_, _, _) => _buildPlaceholder(),
       );
     } else if (image.imageData != null) {
       return Image.memory(
         image.imageData!,
         fit: BoxFit.contain,
-        errorBuilder: (_, __, ___) => _buildPlaceholder(),
+        errorBuilder: (_, _, _) => _buildPlaceholder(),
       );
     } else {
       return _buildPlaceholder();

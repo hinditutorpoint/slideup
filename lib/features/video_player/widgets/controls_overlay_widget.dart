@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -588,85 +589,113 @@ class _BottomBar extends ConsumerWidget {
                               mainAxisAlignment: MainAxisAlignment.end,
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                // YouTube-style AI Tools pill (opens translucent AI sheet)
+                                // YouTube-style AI Tools pill (opens translucent AI sheet).
+                                // Lights up for ANY active AI toggle or initializing task.
                                 Padding(
                                   padding: const EdgeInsets.only(right: 4),
                                   child: ValueListenableBuilder<bool>(
-                                    valueListenable:
-                                        VideoPlayerAiToolsSheet.enhanceNotifier,
-                                    builder: (_, enhOn, __) =>
+                                    valueListenable: VideoPlayerAiToolsSheet
+                                        .anyAiActiveNotifier,
+                                    builder: (_, anyActive, _) =>
                                         ValueListenableBuilder<bool>(
                                           valueListenable:
                                               VideoPlayerAiToolsSheet
-                                                  .dialogueNotifier,
-                                          builder: (_, dlgOn, __) {
-                                            final anyActive = enhOn || dlgOn;
-                                            return Material(
-                                              color: anyActive
-                                                  ? const Color(
-                                                      0xFF5B8CFF,
-                                                    ).withValues(alpha: 0.28)
-                                                  : Colors.white.withValues(
-                                                      alpha: 0.14,
-                                                    ),
-                                              borderRadius:
-                                                  BorderRadius.circular(18),
-                                              child: InkWell(
+                                                  .anyAiBusyNotifier,
+                                          builder: (_, isBusy, _) {
+                                            final highlighted =
+                                                anyActive || isBusy;
+                                            return Tooltip(
+                                              message: isBusy
+                                                  ? 'AI Tools (initializing…)'
+                                                  : 'AI Tools',
+                                              child: Material(
+                                                color: highlighted
+                                                    ? const Color(
+                                                        0xFF5B8CFF,
+                                                      ).withValues(alpha: 0.28)
+                                                    : Colors.white.withValues(
+                                                        alpha: 0.14,
+                                                      ),
                                                 borderRadius:
                                                     BorderRadius.circular(18),
-                                                onTap: () {
-                                                  onInteraction();
-                                                  HapticFeedback.selectionClick();
-                                                  showVideoPlayerAiSheet(
-                                                    context,
-                                                  );
-                                                },
-                                                child: Container(
-                                                  padding:
-                                                      const EdgeInsets.symmetric(
-                                                        horizontal: 10,
-                                                        vertical: 6,
-                                                      ),
-                                                  decoration: BoxDecoration(
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                          18,
+                                                child: InkWell(
+                                                  borderRadius:
+                                                      BorderRadius.circular(18),
+                                                  onTap: () {
+                                                    onInteraction();
+                                                    HapticFeedback
+                                                        .selectionClick();
+                                                    showVideoPlayerAiSheet(
+                                                      context,
+                                                    );
+                                                  },
+                                                  child: Container(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 10,
+                                                          vertical: 6,
                                                         ),
-                                                    border: Border.all(
-                                                      color: anyActive
-                                                          ? const Color(
-                                                              0xFF5B8CFF,
-                                                            ).withValues(
-                                                              alpha: 0.7,
-                                                            )
-                                                          : Colors.white24,
-                                                    ),
-                                                  ),
-                                                  child: Row(
-                                                    mainAxisSize:
-                                                        MainAxisSize.min,
-                                                    children: [
-                                                      Icon(
-                                                        Icons
-                                                            .auto_awesome_rounded,
-                                                        size: 14,
-                                                        color: anyActive
+                                                    decoration: BoxDecoration(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            18,
+                                                          ),
+                                                      border: Border.all(
+                                                        color: highlighted
                                                             ? const Color(
-                                                                0xFF8AB4FF,
+                                                                0xFF5B8CFF,
+                                                              ).withValues(
+                                                                alpha: 0.7,
                                                               )
-                                                            : Colors.white,
+                                                            : Colors.white24,
                                                       ),
-                                                      const SizedBox(width: 4),
-                                                      const Text(
-                                                        'AI',
-                                                        style: TextStyle(
-                                                          color: Colors.white,
-                                                          fontSize: 11.5,
-                                                          fontWeight:
-                                                              FontWeight.w700,
+                                                    ),
+                                                    child: Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        Icon(
+                                                          Icons
+                                                              .auto_awesome_rounded,
+                                                          size: 14,
+                                                          color: highlighted
+                                                              ? const Color(
+                                                                  0xFF8AB4FF,
+                                                                )
+                                                              : Colors.white,
                                                         ),
-                                                      ),
-                                                    ],
+                                                        const SizedBox(width: 4),
+                                                        const Text(
+                                                          'AI',
+                                                          style: TextStyle(
+                                                            color: Colors.white,
+                                                            fontSize: 11.5,
+                                                            fontWeight:
+                                                                FontWeight.w700,
+                                                          ),
+                                                        ),
+                                                        if (isBusy) ...[
+                                                          const SizedBox(
+                                                            width: 5,
+                                                          ),
+                                                          SizedBox(
+                                                            width: 11,
+                                                            height: 11,
+                                                            child:
+                                                                CircularProgressIndicator(
+                                                              strokeWidth: 2,
+                                                              valueColor:
+                                                                  AlwaysStoppedAnimation<
+                                                                      Color>(
+                                                                Color(
+                                                                  0xFF8AB4FF,
+                                                                ),
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ],
+                                                    ),
                                                   ),
                                                 ),
                                               ),
@@ -679,44 +708,75 @@ class _BottomBar extends ConsumerWidget {
                                 // Screenshot
                                 _ScreenshotButton(onInteraction: onInteraction),
 
-                                // Quick AI Enhance toggle (synced with AI sheet)
-                                ValueListenableBuilder<bool>(
-                                  valueListenable:
+                                // Quick AI toggles (synced with AI bottom sheet)
+                                _AiQuickToggle(
+                                  notifier:
                                       VideoPlayerAiToolsSheet.enhanceNotifier,
-                                  builder: (_, on, __) => _ControlButton(
-                                    icon: Icons.hd_outlined,
-                                    size: 22,
-                                    color: on
-                                        ? const Color(0xFF06B6D4)
-                                        : Colors.white,
-                                    onTap: () {
-                                      onInteraction();
-                                      HapticFeedback.selectionClick();
-                                      VideoPlayerAiToolsSheet.toggleEnhance(
-                                        ref,
-                                      );
-                                    },
+                                  busyKey:
+                                      VideoPlayerAiToolsSheet.busyKeyEnhance,
+                                  label: 'Enhance Quality',
+                                  icon: Icons.hd_outlined,
+                                  activeColor: const Color(0xFF06B6D4),
+                                  onInteraction: onInteraction,
+                                  onToggle: (r, _) =>
+                                      VideoPlayerAiToolsSheet.toggleEnhance(r),
+                                ),
+
+                                _AiQuickToggle(
+                                  notifier:
+                                      VideoPlayerAiToolsSheet.dialogueNotifier,
+                                  busyKey:
+                                      VideoPlayerAiToolsSheet.busyKeyDialogue,
+                                  label: 'Dialogue Gain',
+                                  icon: Icons.graphic_eq_rounded,
+                                  activeColor: const Color(0xFF10B981),
+                                  onInteraction: onInteraction,
+                                  onToggle: (r, _) =>
+                                      VideoPlayerAiToolsSheet.toggleDialogue(r),
+                                ),
+
+                                _AiQuickToggle(
+                                  notifier: VideoPlayerAiToolsSheet
+                                      .liveCaptionsNotifier,
+                                  busyKey:
+                                      VideoPlayerAiToolsSheet.busyKeyCaptions,
+                                  label: 'Live Captions',
+                                  icon: Icons.closed_caption_outlined,
+                                  activeColor: const Color(0xFFF59E0B),
+                                  onInteraction: onInteraction,
+                                  onToggle: (_, container) =>
+                                      VideoPlayerAiToolsSheet.toggleLiveCaptions(
+                                    container,
                                   ),
                                 ),
 
-                                // Quick Dialogue Boost toggle (synced with AI sheet)
-                                ValueListenableBuilder<bool>(
-                                  valueListenable:
-                                      VideoPlayerAiToolsSheet.dialogueNotifier,
-                                  builder: (_, on, __) => _ControlButton(
-                                    icon: Icons.graphic_eq_rounded,
-                                    size: 22,
-                                    color: on
-                                        ? const Color(0xFF10B981)
-                                        : Colors.white,
-                                    onTap: () {
-                                      onInteraction();
-                                      HapticFeedback.selectionClick();
-                                      VideoPlayerAiToolsSheet.toggleDialogue(
-                                        ref,
-                                      );
-                                    },
+                                _AiQuickToggle(
+                                  notifier:
+                                      VideoPlayerAiToolsSheet.silenceNotifier,
+                                  busyKey:
+                                      VideoPlayerAiToolsSheet.busyKeySilence,
+                                  label: 'Smart Silence Skip',
+                                  // Tapping while scanning cancels the scan.
+                                  allowTapWhileBusy: true,
+                                  icon: Icons.fast_forward_rounded,
+                                  activeColor: const Color(0xFFF59E0B),
+                                  onInteraction: onInteraction,
+                                  onToggle: (_, container) =>
+                                      VideoPlayerAiToolsSheet.toggleSilenceSkip(
+                                    container,
                                   ),
+                                ),
+
+                                _AiQuickToggle(
+                                  notifier:
+                                      VideoPlayerAiToolsSheet.noiseNotifier,
+                                  busyKey: VideoPlayerAiToolsSheet.busyKeyNoise,
+                                  label: 'Soft Volume Trim',
+                                  icon: Icons.noise_aware_rounded,
+                                  activeColor: const Color(0xFF34D399),
+                                  onInteraction: onInteraction,
+                                  onToggle: (r, _) => VideoPlayerAiToolsSheet
+                                      .toggleNoiseReduction(r),
                                 ),
 
                                 // Scene Capture (arm → cut → cancel)
@@ -1374,16 +1434,20 @@ class _SceneCaptureOverlayState extends State<_SceneCaptureOverlay>
 // ═══════════════════════════════════════════════════════
 
 class _ControlButton extends StatelessWidget {
-  final IconData icon;
+  final IconData? icon;
+  final Widget? busyIndicator;
   final VoidCallback onTap;
   final double size;
   final Color color;
+  final bool enabled;
 
   const _ControlButton({
     required this.icon,
+    this.busyIndicator,
     required this.onTap,
     required this.size,
     this.color = Colors.white,
+    this.enabled = true,
   });
 
   @override
@@ -1392,19 +1456,94 @@ class _ControlButton extends StatelessWidget {
       return Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: onTap,
+          onTap: enabled ? onTap : null,
           borderRadius: BorderRadius.circular(24),
           splashColor: Colors.white24,
           highlightColor: Colors.white10,
           child: Padding(
             padding: const EdgeInsets.all(10),
-            child: Icon(icon, color: color, size: size),
+            child: busyIndicator ??
+                Icon(icon, color: color, size: size),
           ),
         ),
       );
     } catch (e) {
       return const SizedBox.shrink();
     }
+  }
+}
+
+/// One-tap AI toggle for the player's bottom horizontal toolbar.
+/// Reads its ON/OFF state from [notifier] (synced with the AI bottom sheet)
+/// and its initializing/loading state from [busyKey] in
+/// [VideoPlayerAiToolsSheet.busyToggles].
+class _AiQuickToggle extends ConsumerWidget {
+  final ValueListenable<bool> notifier;
+  final String busyKey;
+  final String label;
+  final IconData icon;
+  final Color activeColor;
+  final VoidCallback onInteraction;
+  final bool allowTapWhileBusy;
+  final Future<void> Function(WidgetRef ref, ProviderContainer container)
+      onToggle;
+
+  const _AiQuickToggle({
+    required this.notifier,
+    required this.busyKey,
+    required this.label,
+    required this.icon,
+    required this.activeColor,
+    required this.onInteraction,
+    this.allowTapWhileBusy = false,
+    required this.onToggle,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: notifier,
+      builder: (_, on, _) => ValueListenableBuilder<Set<String>>(
+        valueListenable: VideoPlayerAiToolsSheet.busyToggles,
+        builder: (_, busyKeys, _) {
+          final busy = busyKeys.contains(busyKey);
+          return Tooltip(
+            message: busy
+                ? allowTapWhileBusy
+                    ? '$label — tap to cancel'
+                    : '$label — initializing…'
+                : on
+                    ? '$label ON'
+                    : label,
+            child: _ControlButton(
+              icon: busy ? null : icon,
+              busyIndicator: busy
+                  ? SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          on ? activeColor : Colors.white,
+                        ),
+                      ),
+                    )
+                  : null,
+              size: 22,
+              color: on ? activeColor : Colors.white,
+              enabled: !busy || allowTapWhileBusy,
+              onTap: () {
+                onInteraction();
+                HapticFeedback.selectionClick();
+                final container =
+                    ProviderScope.containerOf(context, listen: false);
+                onToggle(ref, container);
+              },
+            ),
+          );
+        },
+      ),
+    );
   }
 }
 

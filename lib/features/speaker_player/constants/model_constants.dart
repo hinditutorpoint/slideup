@@ -3,7 +3,6 @@ import '../models/download_model.dart';
 
 class ModelConstants {
   static const String hiveBoxName = 'sherpa_models'; // Different box name
-  static const String settingsBoxName = 'settings';
   static const String modelsDirectory = 'sherpa_models';
 
   // Sherpa ONNX Model URLs

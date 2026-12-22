@@ -196,7 +196,7 @@ class _VideoEditorWidgetState extends ConsumerState<VideoEditorWidget> {
                               thumb,
                               fit: BoxFit.cover,
                               height: 60,
-                              errorBuilder: (_, __, ___) =>
+                              errorBuilder: (_, _, _) =>
                                   Container(color: Colors.grey[800]),
                             ),
                           );

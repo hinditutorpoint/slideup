@@ -58,7 +58,7 @@ class TimelineThumbnails extends StatelessWidget {
                                 thumb,
                                 fit: BoxFit.cover,
                                 height: double.infinity,
-                                errorBuilder: (_, __, ___) => Container(
+                                errorBuilder: (_, _, _) => Container(
                                   color: Colors.grey[800],
                                 ),
                               )

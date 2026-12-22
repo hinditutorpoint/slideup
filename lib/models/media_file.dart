@@ -32,6 +32,11 @@ class MediaFile {
   final bool isFavorite;
   final int? lastPosition; // Last playback position in milliseconds
 
+  /// Extra HTTP headers (User-Agent, Referer, cookies, …) for network audio.
+  /// Only used when [path] is an http(s) URL; never copied into the media
+  /// notification so credentials cannot leak through its extras.
+  final Map<String, String>? httpHeaders;
+
   MediaFile({
     required this.id,
     required this.name,
@@ -56,6 +61,7 @@ class MediaFile {
     this.isSelected = false,
     this.isFavorite = false,
     this.lastPosition,
+    this.httpHeaders,
   });
 
   MediaFile copyWith({
@@ -82,6 +88,7 @@ class MediaFile {
     bool? isSelected,
     bool? isFavorite,
     int? lastPosition,
+    Map<String, String>? httpHeaders,
   }) {
     return MediaFile(
       id: id ?? this.id,
@@ -107,6 +114,7 @@ class MediaFile {
       isSelected: isSelected ?? this.isSelected,
       isFavorite: isFavorite ?? this.isFavorite,
       lastPosition: lastPosition ?? this.lastPosition,
+      httpHeaders: httpHeaders ?? this.httpHeaders,
     );
   }
 
@@ -134,6 +142,7 @@ class MediaFile {
       'width': width,
       'isSelected': isSelected ? 1 : 0,
       'isFavorite': isFavorite ? 1 : 0,
+      'httpHeaders': httpHeaders,
     };
   }
 
@@ -165,6 +174,9 @@ class MediaFile {
       width: json['width'] as int?,
       isSelected: json['isSelected'] == 1,
       isFavorite: json['isFavorite'] == 1,
+      httpHeaders: (json['httpHeaders'] as Map<String, dynamic>?)?.map(
+        (key, value) => MapEntry(key, value as String),
+      ),
     );
   }
 

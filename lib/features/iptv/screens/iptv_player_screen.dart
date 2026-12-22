@@ -413,7 +413,7 @@ class _IptvPlayerScreenState extends State<IptvPlayerScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
                 scrollDirection: Axis.horizontal,
                 itemCount: groups.length + 1,
-                separatorBuilder: (_, __) => const SizedBox(width: 6),
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
                 itemBuilder: (context, i) {
                   final isAll = i == 0;
                   final grp   = isAll ? '' : groups[i - 1];
@@ -436,7 +436,7 @@ class _IptvPlayerScreenState extends State<IptvPlayerScreen> {
                 padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
                 scrollDirection: Axis.horizontal,
                 itemCount: languages.length + 1,
-                separatorBuilder: (_, __) => const SizedBox(width: 6),
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
                 itemBuilder: (context, i) {
                   final isAll = i == 0;
                   final lang  = isAll ? '' : languages[i - 1];
@@ -806,7 +806,7 @@ class _LiveBadgeState extends State<_LiveBadge>
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: _fade,
-      builder: (_, __) => Opacity(
+      builder: (_, _) => Opacity(
         opacity: _fade.value,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
@@ -895,7 +895,7 @@ class _ChannelLogo extends StatelessWidget {
       child: Image.network(
         logo,
         fit: BoxFit.contain,
-        errorBuilder: (_, __, ___) => fallback,
+        errorBuilder: (_, _, _) => fallback,
       ),
     );
   }

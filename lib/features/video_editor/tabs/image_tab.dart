@@ -719,15 +719,15 @@ class _ImageTabState extends State<ImageTab>
       return Image.file(
         File(image.localPath!),
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _placeholder(),
+        errorBuilder: (_, _, _) => _placeholder(),
       );
     }
 
     return CachedNetworkImage(
       imageUrl: image.thumbnailUrl,
       fit: BoxFit.cover,
-      placeholder: (_, __) => _placeholder(),
-      errorWidget: (_, __, ___) => _placeholder(),
+      placeholder: (_, _) => _placeholder(),
+      errorWidget: (_, _, _) => _placeholder(),
     );
   }
 
@@ -940,7 +940,7 @@ class _ImageTabState extends State<ImageTab>
                 child: CachedNetworkImage(
                   imageUrl: image.previewUrl,
                   fit: BoxFit.contain,
-                  placeholder: (_, __) => Container(
+                  placeholder: (_, _) => Container(
                     width: 300,
                     height: 300,
                     color: Colors.grey[900],

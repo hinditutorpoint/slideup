@@ -178,7 +178,7 @@ class ThemeToggleButton extends ConsumerWidget {
 
     return themeAsync.when(
       loading: () => const SizedBox.shrink(),
-      error: (_, __) => const Icon(Icons.error),
+      error: (_, _) => const Icon(Icons.error),
       data: (themeState) {
         final colors = AppTheme.getThemeColors(themeState.themeMode);
 

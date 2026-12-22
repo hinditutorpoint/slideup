@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/gestures.dart';
@@ -7,8 +7,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../helpers/audio_playback_helper.dart';
 import '../providers/audio_handler_provider.dart';
+import '../services/audio_service.dart';
 import '../providers/mini_player_provider.dart';
 import '../navigation_service.dart';
+import 'hlv_image.dart';
 
 class MiniAudioPlayer extends ConsumerStatefulWidget {
   const MiniAudioPlayer({super.key});
@@ -53,25 +55,46 @@ class _MiniAudioPlayerState extends ConsumerState<MiniAudioPlayer>
     });
   }
 
+  /// Card width for the current screen: responsive on narrow windows, but
+  /// with a floor so the inner Row never has less than it can lay out.
+  double _effectiveWidth(Size screenSize, {bool isTiny = false}) {
+    return math.min(
+      isTiny ? tinySize : playerWidth,
+      math.max(160.0, screenSize.width - 16),
+    );
+  }
+
   void _initializePosition() {
+    if (!mounted) return;
     final screenSize = MediaQuery.of(context).size;
     final savedPosition = ref.read(miniPlayerProvider).position;
 
     // Default initial position
     const defaultOffset = Offset(20, 100);
 
+    // Never place the player off-screen or at a negative coordinate
+    // (narrow screens are smaller than the player width).
+    final maxX = math.max(0.0, screenSize.width - _effectiveWidth(screenSize));
+    final maxY = math.max(0.0, screenSize.height - playerHeight);
+
     if (savedPosition == defaultOffset) {
       setState(() {
         _position = Offset(
-          (screenSize.width - playerWidth) / 2, // center horizontally
-          screenSize.height - playerHeight - 100, // bottom with padding
+          maxX / 2, // center horizontally
+          math.min(
+            maxY,
+            math.max(0.0, screenSize.height - playerHeight - 100),
+          ),
         );
       });
 
       ref.read(miniPlayerProvider.notifier).updatePosition(_position);
     } else {
       setState(() {
-        _position = savedPosition;
+        _position = Offset(
+          savedPosition.dx.clamp(0.0, maxX),
+          savedPosition.dy.clamp(0.0, maxY),
+        );
       });
     }
   }
@@ -168,8 +191,10 @@ class _MiniAudioPlayerState extends ConsumerState<MiniAudioPlayer>
     );
   }
 
-  Widget _buildMiniPlayer(dynamic audioHandler, Size screenSize, bool isTiny) {
-    final width = isTiny ? tinySize : playerWidth;
+  Widget _buildMiniPlayer(AudioPlayerHandler audioHandler, Size screenSize, bool isTiny) {
+    // Never render wider than the screen (small windows, split screen):
+    // the old fixed 340px card was clipped on narrower devices.
+    final width = _effectiveWidth(screenSize, isTiny: isTiny);
     final height = isTiny ? tinySize : playerHeight;
 
     return AnimatedPositioned(
@@ -193,10 +218,10 @@ class _MiniAudioPlayerState extends ConsumerState<MiniAudioPlayer>
           onPanUpdate: (details) {
             setState(() {
               final newX = (_position.dx + details.delta.dx)
-                  .clamp(0, screenSize.width - width)
+                  .clamp(0.0, math.max(0.0, screenSize.width - width))
                   .toDouble();
               final newY = (_position.dy + details.delta.dy)
-                  .clamp(0, screenSize.height - height)
+                  .clamp(0.0, math.max(0.0, screenSize.height - height))
                   .toDouble();
 
               _position = Offset(newX, newY);
@@ -224,14 +249,13 @@ class _MiniAudioPlayerState extends ConsumerState<MiniAudioPlayer>
                 _isDragging = false;
                 _isOverCloseZone = false;
 
+                final maxX = math.max(0.0, screenSize.width - width);
+
                 // Snap to horizontal edges if close
                 if (_position.dx < 20) {
-                  _position = Offset(20, _position.dy);
-                } else if (_position.dx > screenSize.width - width - 20) {
-                  _position = Offset(
-                    screenSize.width - width - 20,
-                    _position.dy,
-                  );
+                  _position = Offset(math.min(20.0, maxX), _position.dy);
+                } else if (_position.dx > maxX - 20) {
+                  _position = Offset(math.max(0.0, maxX - 20), _position.dy);
                 }
 
                 ref.read(miniPlayerProvider.notifier).updatePosition(_position);
@@ -286,44 +310,69 @@ class _MiniAudioPlayerState extends ConsumerState<MiniAudioPlayer>
                             // Main content
                             Padding(
                               padding: const EdgeInsets.all(8.0),
-                              child: Row(
-                                children: [
-                                  // Left area: tap to open full player
-                                  Expanded(
-                                    child: GestureDetector(
-                                      behavior: HitTestBehavior.translucent,
-                                      onTap: _openFullPlayer,
-                                      child: Row(
-                                        children: [
-                                          _buildAlbumArt(audioHandler),
-                                          const SizedBox(width: 12),
-                                          Expanded(
-                                            child: _buildTrackInfo(audioHandler),
+                              child: LayoutBuilder(
+                                builder: (context, constraints) {
+                                  // The playback controls need ~140px; below
+                                  // that drop the optional pieces instead of
+                                  // letting the Row overflow.
+                                  final showMinimize =
+                                      constraints.maxWidth >= 260;
+                                  return Row(
+                                    children: [
+                                      // Left area: tap to open full player
+                                      Expanded(
+                                        child: GestureDetector(
+                                          behavior: HitTestBehavior.translucent,
+                                          onTap: _openFullPlayer,
+                                          child: LayoutBuilder(
+                                            builder: (context, left) {
+                                              final showArt =
+                                                  left.maxWidth >= 96;
+                                              return Row(
+                                                children: [
+                                                  if (showArt) ...[
+                                                    _buildAlbumArt(
+                                                      audioHandler,
+                                                    ),
+                                                    const SizedBox(width: 12),
+                                                  ],
+                                                  Expanded(
+                                                    child: _buildTrackInfo(
+                                                      audioHandler,
+                                                    ),
+                                                  ),
+                                                ],
+                                              );
+                                            },
                                           ),
-                                        ],
+                                        ),
                                       ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  // Shrink to tiny mode
-                                  IconButton(
-                                    icon: const Icon(
-                                      Icons.minimize_rounded,
-                                      color: Colors.white70,
-                                      size: 20,
-                                    ),
-                                    tooltip: 'Tiny player',
-                                    visualDensity: VisualDensity.compact,
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(),
-                                    onPressed: () => ref
-                                        .read(miniPlayerProvider.notifier)
-                                        .setTiny(true),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  // Right: playback controls
-                                  _buildControls(audioHandler),
-                                ],
+                                      if (showMinimize) ...[
+                                        const SizedBox(width: 4),
+                                        // Shrink to tiny mode
+                                        IconButton(
+                                          icon: const Icon(
+                                            Icons.minimize_rounded,
+                                            color: Colors.white70,
+                                            size: 20,
+                                          ),
+                                          visualDensity:
+                                              VisualDensity.compact,
+                                          padding: EdgeInsets.zero,
+                                          constraints: const BoxConstraints(),
+                                          onPressed: () => ref
+                                              .read(
+                                                miniPlayerProvider.notifier,
+                                              )
+                                              .setTiny(true),
+                                        ),
+                                      ],
+                                      const SizedBox(width: 4),
+                                      // Right: playback controls
+                                      _buildControls(audioHandler),
+                                    ],
+                                  );
+                                },
                               ),
                             ),
 
@@ -354,7 +403,7 @@ class _MiniAudioPlayerState extends ConsumerState<MiniAudioPlayer>
     );
   }
 
-  Widget _buildTinyPlayer(dynamic audioHandler) {
+  Widget _buildTinyPlayer(AudioPlayerHandler audioHandler) {
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -407,7 +456,7 @@ class _MiniAudioPlayerState extends ConsumerState<MiniAudioPlayer>
     );
   }
 
-  Widget _buildAlbumArt(dynamic audioHandler) {
+  Widget _buildAlbumArt(AudioPlayerHandler audioHandler) {
     return StreamBuilder<MediaItem?>(
       stream: audioHandler.mediaItem,
       builder: (context, snapshot) {
@@ -431,8 +480,8 @@ class _MiniAudioPlayerState extends ConsumerState<MiniAudioPlayer>
             child: ClipRRect(
               borderRadius: BorderRadius.circular(12),
               child: mediaItem?.artUri != null
-                  ? Image.file(
-                      File(mediaItem!.artUri!.path),
+                  ? HlvImage(
+                      filePath: mediaItem!.artUri!.path,
                       fit: BoxFit.cover,
                       errorBuilder: (context, error, stackTrace) =>
                           _buildDefaultArt(),
@@ -452,7 +501,7 @@ class _MiniAudioPlayerState extends ConsumerState<MiniAudioPlayer>
     );
   }
 
-  Widget _buildTrackInfo(dynamic audioHandler) {
+  Widget _buildTrackInfo(AudioPlayerHandler audioHandler) {
     return StreamBuilder<MediaItem?>(
       stream: audioHandler.mediaItem,
       builder: (context, snapshot) {
@@ -488,7 +537,7 @@ class _MiniAudioPlayerState extends ConsumerState<MiniAudioPlayer>
     );
   }
 
-  Widget _buildControls(dynamic audioHandler) {
+  Widget _buildControls(AudioPlayerHandler audioHandler) {
     return StreamBuilder<PlaybackState>(
       stream: audioHandler.playbackState,
       builder: (context, snapshot) {
@@ -545,7 +594,7 @@ class _MiniAudioPlayerState extends ConsumerState<MiniAudioPlayer>
     );
   }
 
-  Widget _buildProgressIndicator(dynamic audioHandler) {
+  Widget _buildProgressIndicator(AudioPlayerHandler audioHandler) {
     return StreamBuilder<Duration>(
       stream: audioHandler.positionStream,
       builder: (context, positionSnapshot) {

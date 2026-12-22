@@ -470,7 +470,7 @@ class _EpubContentViewState extends ConsumerState<EpubContentView> {
                 ? Image.file(
                     File(image.localPath!), // <-- use file
                     fit: BoxFit.contain,
-                    errorBuilder: (_, __, ___) => _buildImagePlaceholder(),
+                    errorBuilder: (_, _, _) => _buildImagePlaceholder(),
                   )
                 : _buildImagePlaceholder(),
           ),

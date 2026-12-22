@@ -101,8 +101,8 @@ class _Thumbnail extends StatelessWidget {
                 ? CachedNetworkImage(
                     imageUrl: logo,
                     fit: BoxFit.cover,
-                    placeholder: (_, __) => _ShimmerBox(colorScheme: colorScheme),
-                    errorWidget: (_, __, ___) => _FallbackIcon(
+                    placeholder: (_, _) => _ShimmerBox(colorScheme: colorScheme),
+                    errorWidget: (_, _, _) => _FallbackIcon(
                       channel: channel,
                       colorScheme: colorScheme,
                     ),
@@ -256,7 +256,7 @@ class _ListTile extends StatelessWidget {
                 ? CachedNetworkImage(
                     imageUrl: logo,
                     fit: BoxFit.cover,
-                    errorWidget: (_, __, ___) => _FallbackIcon(
+                    errorWidget: (_, _, _) => _FallbackIcon(
                       channel: channel,
                       colorScheme: colorScheme,
                     ),

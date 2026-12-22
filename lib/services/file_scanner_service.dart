@@ -400,6 +400,16 @@ class FileScannerService {
               }
             }
           }
+
+          // Extract embedded album artwork into the encrypted thumbnail
+          // cache. Only when ffprobe already reported an attached picture,
+          // so tag-less files do not spawn an extra FFmpeg process.
+          if (mediaType == MediaType.audio &&
+              thumbnailPath == null &&
+              MediaMetadataService.hasAttachedArtwork(meta)) {
+            thumbnailPath = await ThumbnailService.instance
+                .generateAudioArtwork(file.path);
+          }
         } catch (e) {
           debugPrint('Error extracting metadata from ${file.path}: $e');
         }

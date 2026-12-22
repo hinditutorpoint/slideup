@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
+import '../core/utils/device_capability_service.dart';
+
 class AppSettings {
   final bool videoPopupEnabled;
   final bool backgroundAudioEnabled;
@@ -22,6 +24,10 @@ class AppSettings {
   final bool enableDoubleTapSeek;
   final bool enableSeekPreview;
   final bool enableDoubleTapAccumulator;
+  final bool showNetworkClock;
+  final bool showNetworkDataUsage;
+  final bool preferMultilingualLiveCaptions;
+  final bool autoLowEndMode;
 
   AppSettings({
     this.videoPopupEnabled = false,
@@ -43,6 +49,10 @@ class AppSettings {
     this.enableDoubleTapSeek = true,
     this.enableSeekPreview = true,
     this.enableDoubleTapAccumulator = true,
+    this.showNetworkClock = true,
+    this.showNetworkDataUsage = true,
+    this.preferMultilingualLiveCaptions = false,
+    this.autoLowEndMode = true,
   });
 
   AppSettings copyWith({
@@ -65,6 +75,10 @@ class AppSettings {
     bool? enableDoubleTapSeek,
     bool? enableSeekPreview,
     bool? enableDoubleTapAccumulator,
+    bool? showNetworkClock,
+    bool? showNetworkDataUsage,
+    bool? preferMultilingualLiveCaptions,
+    bool? autoLowEndMode,
   }) {
     return AppSettings(
       videoPopupEnabled: videoPopupEnabled ?? this.videoPopupEnabled,
@@ -93,6 +107,12 @@ class AppSettings {
       enableSeekPreview: enableSeekPreview ?? this.enableSeekPreview,
       enableDoubleTapAccumulator:
           enableDoubleTapAccumulator ?? this.enableDoubleTapAccumulator,
+      showNetworkClock: showNetworkClock ?? this.showNetworkClock,
+      showNetworkDataUsage:
+          showNetworkDataUsage ?? this.showNetworkDataUsage,
+      preferMultilingualLiveCaptions:
+          preferMultilingualLiveCaptions ?? this.preferMultilingualLiveCaptions,
+      autoLowEndMode: autoLowEndMode ?? this.autoLowEndMode,
     );
   }
 }
@@ -182,6 +202,22 @@ class SettingsNotifier extends Notifier<AppSettings> {
         ),
         enableDoubleTapAccumulator: _settingsBox.get(
           'enableDoubleTapAccumulator',
+          defaultValue: true,
+        ),
+        showNetworkClock: _settingsBox.get(
+          'showNetworkClock',
+          defaultValue: true,
+        ),
+        showNetworkDataUsage: _settingsBox.get(
+          'showNetworkDataUsage',
+          defaultValue: true,
+        ),
+        preferMultilingualLiveCaptions: _settingsBox.get(
+          'preferMultilingualLiveCaptions',
+          defaultValue: false,
+        ),
+        autoLowEndMode: _settingsBox.get(
+          'autoLowEndMode',
           defaultValue: true,
         ),
       );
@@ -304,6 +340,31 @@ class SettingsNotifier extends Notifier<AppSettings> {
     await _ensureInitialized();
     await _settingsBox.put('enableDoubleTapAccumulator', enabled);
     state = state.copyWith(enableDoubleTapAccumulator: enabled);
+  }
+
+  Future<void> setShowNetworkClock(bool enabled) async {
+    await _ensureInitialized();
+    await _settingsBox.put('showNetworkClock', enabled);
+    state = state.copyWith(showNetworkClock: enabled);
+  }
+
+  Future<void> setShowNetworkDataUsage(bool enabled) async {
+    await _ensureInitialized();
+    await _settingsBox.put('showNetworkDataUsage', enabled);
+    state = state.copyWith(showNetworkDataUsage: enabled);
+  }
+
+  Future<void> setPreferMultilingualLiveCaptions(bool enabled) async {
+    await _ensureInitialized();
+    await _settingsBox.put('preferMultilingualLiveCaptions', enabled);
+    state = state.copyWith(preferMultilingualLiveCaptions: enabled);
+  }
+
+  Future<void> setAutoLowEndMode(bool enabled) async {
+    await _ensureInitialized();
+    await _settingsBox.put('autoLowEndMode', enabled);
+    state = state.copyWith(autoLowEndMode: enabled);
+    DeviceCapabilityService.instance.setEnabled(enabled);
   }
 }
 

@@ -1296,7 +1296,7 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: filters.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
             itemBuilder: (_, i) {
               final (label, swatch) = filters[i];
               final selected = _selectedFilter == label;
@@ -1405,18 +1405,15 @@ class _ReelEditorScreenState extends ConsumerState<ReelEditorScreen>
       return;
     }
 
-    final readyEn = await AiMediaService.instance.isModelReady(
-      AiModelCategory.captions,
-    );
-    final readyMulti = await AiMediaService.instance.isModelReady(
+    final ready = await AiMediaService.instance.isModelReady(
       AiModelCategory.captionsMulti,
     );
     if (!mounted) return;
-    if (!readyEn && !readyMulti) {
+    if (!ready) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: const Text(
-            'Download Whisper Tiny (Hindi/Multi or EN) in Settings → AI Models',
+            'Download "Auto Subtitles (99 Languages)" in Settings → AI Models',
           ),
           action: SnackBarAction(label: 'Open', onPressed: _openAiSettings),
         ),

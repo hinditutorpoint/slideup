@@ -121,7 +121,7 @@ class _TextViewerWidgetState extends State<TextViewerWidget> {
       child: Html(
         data: _content!,
         style: {"*": Style(fontSize: FontSize(_fontSize))},
-        onLinkTap: (url, _, __) {
+        onLinkTap: (url, _, _) {
           if (url != null) _launchUrl(url);
         },
       ),

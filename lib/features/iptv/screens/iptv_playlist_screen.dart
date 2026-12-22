@@ -271,7 +271,7 @@ class _CategoryChips extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         scrollDirection: Axis.horizontal,
         itemCount: all.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 6),
+        separatorBuilder: (_, _) => const SizedBox(width: 6),
         itemBuilder: (context, index) {
           final group = all[index];
           final selected = (index == 0 && selectedGroup.isEmpty) ||
@@ -313,7 +313,7 @@ class _LanguageChips extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         scrollDirection: Axis.horizontal,
         itemCount: all.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 6),
+        separatorBuilder: (_, _) => const SizedBox(width: 6),
         itemBuilder: (context, index) {
           final isAll = index == 0;
           final selectedChip = isAll ? selected.isEmpty : all[index] == selected;
@@ -422,7 +422,7 @@ class _LoadingGrid extends StatelessWidget {
         mainAxisSpacing: 10,
       ),
       itemCount: 12,
-      itemBuilder: (_, __) => Shimmer.fromColors(
+      itemBuilder: (_, _) => Shimmer.fromColors(
         baseColor: colorScheme.surfaceContainerHighest,
         highlightColor: colorScheme.surface,
         child: Container(

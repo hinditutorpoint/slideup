@@ -166,6 +166,7 @@ class TtsController {
   }
 
   AudiobookAudioHandler? _audioHandler;
+  StreamSubscription<TtsStatus>? _audioHandlerSubscription;
 
   /// Clear current model
   void clearCurrentModel() {
@@ -181,7 +182,10 @@ class TtsController {
     debugPrint('[TtsController] Audio handler registered');
 
     // ✅ Listen to actual player state and sync to handler
-    _audioPlayer.statusStream.listen((status) {
+    // Cancel any previous subscription first so repeated registrations
+    // don't stack listeners.
+    _audioHandlerSubscription?.cancel();
+    _audioHandlerSubscription = _audioPlayer.statusStream.listen((status) {
       _syncStateToHandler(status);
     });
   }
@@ -223,6 +227,8 @@ class TtsController {
 
   /// Unregister audio handler
   void unregisterAudioHandler() {
+    _audioHandlerSubscription?.cancel();
+    _audioHandlerSubscription = null;
     _audioHandler = null;
     debugPrint('[TtsController] Audio handler unregistered');
   }
@@ -702,11 +708,19 @@ class TtsController {
         await _waitForSherpaInitialization();
       }
 
+      // Snapshot the model for this task: a concurrent language switch must
+      // not make cache lookup, generation and cache save disagree.
+      final modelId = _currentModelId;
+      final modelPath = _currentModelPath;
+      if (modelPath == null) {
+        throw Exception('No TTS model available');
+      }
+
       // ✅ Check cache first
-      if (task.useCache && _currentModelId != null) {
+      if (task.useCache && modelId != null) {
         final cached = await _cacheRepository.getCachedAudio(
           text: task.text,
-          modelId: _currentModelId!,
+          modelId: modelId,
           speed: task.speed,
           speakerId: task.speakerId,
         );
@@ -732,7 +746,7 @@ class TtsController {
 
       final result = await _ttsService.generateAudioWithChunks(
         text: task.text,
-        modelPath: _currentModelPath!,
+        modelPath: modelPath,
         speed: task.speed,
         speakerId: task.speakerId,
         outputPath: outputPath,
@@ -747,10 +761,10 @@ class TtsController {
       }
 
       // ✅ Cache the result
-      if (task.useCache && _currentModelId != null) {
+      if (task.useCache && modelId != null) {
         await _cacheRepository.saveToCache(
           text: task.text,
-          modelId: _currentModelId!,
+          modelId: modelId,
           audioData: result.audioData,
           duration: result.duration,
           speed: task.speed,
@@ -1346,24 +1360,41 @@ class TtsController {
     }
 
     final completer = Completer<void>();
-    late StreamSubscription<TtsPlaybackState> subscription;
+    StreamSubscription<TtsPlaybackState>? subscription;
+    Timer? timer;
+
+    void finish({Object? error}) {
+      timer?.cancel();
+      timer = null;
+      subscription?.cancel();
+      subscription = null;
+      if (completer.isCompleted) return;
+      if (error != null) {
+        completer.completeError(error);
+      } else {
+        completer.complete();
+      }
+    }
 
     subscription = _ttsService.stateStream.listen((status) {
       if (status == TtsPlaybackState.idle && _ttsService.isSherpaInitialized) {
-        subscription.cancel();
-        completer.complete();
+        finish();
       } else if (status == TtsPlaybackState.error) {
-        subscription.cancel();
-        completer.completeError('Sherpa initialization failed');
+        finish(error: 'Sherpa initialization failed');
       }
     });
 
-    final timeout = Future.delayed(const Duration(seconds: 30), () {
-      subscription.cancel();
-      completer.completeError('Sherpa initialization timed out');
+    timer = Timer(const Duration(seconds: 30), () {
+      finish(error: 'Sherpa initialization timed out');
     });
 
-    await Future.any([completer.future, timeout]);
+    // Re-check after subscribing to close the race with an event emitted
+    // between the initial check and listen().
+    if (_ttsService.isSherpaInitialized) {
+      finish();
+    }
+
+    await completer.future;
   }
 
   /// Speak text with caching support
@@ -1460,12 +1491,35 @@ class TtsController {
     // Generate new audio
     debugPrint('[TtsController] Generating new audio');
 
+    final request = TtsRequest(
+      text: text,
+      modelPath: effectiveModelPath,
+      speed: speed,
+      speakerId: speakerId,
+      showUi: showUi,
+      onStateChanged: onStateChanged,
+      onProgress: onProgress,
+      onError: onError,
+      onCompleted: () {
+        onCompleted?.call();
+        _handleCompletion(context, showUi);
+      },
+    );
+
+    // Progressive playback: the first synthesized chunk starts playing
+    // while the rest of the text is still being generated (real-time feel
+    // on low-end devices, bounded memory).
+    final streamedPlayback = _audioPlayer.startStreamingPlayback(
+      request: request,
+    );
+
     try {
       final result = await _ttsService.generateAudio(
         text: text,
         modelPath: effectiveModelPath,
         speed: speed,
         speakerId: speakerId,
+        onChunk: (wav, progress) => _audioPlayer.enqueueStreamChunk(wav),
         onProgress: (progress) {
           debugPrint(
             '[TtsController] Generation progress: ${(progress * 100).toInt()}%',
@@ -1475,6 +1529,7 @@ class TtsController {
       );
 
       if (result == null) {
+        _audioPlayer.cancelStreamingPlayback();
         onError?.call('Failed to generate audio');
         return false;
       }
@@ -1495,26 +1550,10 @@ class TtsController {
 
       onAudioGenerated?.call(result.filePath, result.audioData);
 
-      final request = TtsRequest(
-        text: text,
-        modelPath: effectiveModelPath,
-        speed: speed,
-        speakerId: speakerId,
-        showUi: showUi,
-        onStateChanged: onStateChanged,
-        onProgress: onProgress,
-        onError: onError,
-        onCompleted: () {
-          onCompleted?.call();
-          _handleCompletion(context, showUi);
-        },
-      );
-
-      return await _audioPlayer.playFromBytes(
-        result.audioData,
-        request: request,
-      );
+      _audioPlayer.finishStreamingPlayback();
+      return await streamedPlayback;
     } catch (e) {
+      _audioPlayer.cancelStreamingPlayback();
       debugPrint('[TtsController] Error: $e');
       onError?.call(e.toString());
       return false;

@@ -5,9 +5,11 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import '../models/download_model.dart';
 import '../models/download_task.dart';
 import '../constants/model_constants.dart';
+import '../../../core/utils/archive_path_utils.dart';
 
 class DownloadManager {
   final Dio _dio;
@@ -75,6 +77,7 @@ class DownloadManager {
     required Function(double progress, int received, int total) onProgress,
     required Function(ModelDownloadStatus status) onStatusChange,
     int resumeFromBytes = 0,
+    String? expectedChecksum,
   }) async {
     _log('========================================');
     _log('Starting download for model: $modelId');
@@ -85,19 +88,22 @@ class DownloadManager {
     DownloadTask? task;
 
     try {
-      // Check internet connection
-      try {
-        final result = await InternetAddress.lookup('google.com');
-        if (result.isEmpty || result[0].rawAddress.isEmpty) {
-          throw const SocketException('No internet');
+      // Check internet connection by resolving the download host
+      final host = Uri.tryParse(url)?.host;
+      if (host != null && host.isNotEmpty) {
+        try {
+          final result = await InternetAddress.lookup(host);
+          if (result.isEmpty || result[0].rawAddress.isEmpty) {
+            throw const SocketException('No internet');
+          }
+        } on SocketException {
+          _log('✗ No internet connection!');
+          return DownloadResult(
+            success: false,
+            status: ModelDownloadStatus.failed,
+            error: 'No internet connection',
+          );
         }
-      } on SocketException {
-        _log('✗ No internet connection!');
-        return DownloadResult(
-          success: false,
-          status: ModelDownloadStatus.failed,
-          error: 'No internet connection',
-        );
       }
 
       final tempDir = await getTempDirectory();
@@ -161,14 +167,21 @@ class DownloadManager {
             return;
           }
 
-          final actualReceived = startByte + received;
-          final actualTotal = total > 0 ? startByte + total : 0;
-          final progress = actualTotal > 0 ? actualReceived / actualTotal : 0.0;
+          // When resuming, some servers ignore the Range header and send the
+          // whole file (HTTP 200). Clamp so progress never exceeds 100%.
+          final rawReceived = startByte + received;
+          final rawTotal = total > 0 ? startByte + total : 0;
+          final actualReceived = rawTotal > 0 && rawReceived > rawTotal
+              ? rawTotal
+              : rawReceived;
+          final progress = rawTotal > 0
+              ? (actualReceived / rawTotal).clamp(0.0, 1.0).toDouble()
+              : 0.0;
 
           task.downloadedBytes = actualReceived;
           task.updateProgress(progress);
 
-          onProgress(progress, actualReceived, actualTotal);
+          onProgress(progress, actualReceived, rawTotal);
         },
       );
 
@@ -203,6 +216,27 @@ class DownloadManager {
 
       final fileSize = await tempFile.length();
       _log('Downloaded file size: $fileSize bytes');
+
+      // Verify integrity when the model catalog provides a checksum.
+      if (expectedChecksum != null && expectedChecksum.isNotEmpty) {
+        final expected = expectedChecksum
+            .toLowerCase()
+            .replaceFirst('sha256:', '')
+            .trim();
+        final actual = (await sha256.bind(tempFile.openRead()).first)
+            .toString()
+            .toLowerCase();
+        if (actual != expected) {
+          _log('ERROR: Checksum mismatch! expected $expected, got $actual');
+          await _cleanupTask(modelId, tempFilePath);
+          return DownloadResult(
+            success: false,
+            status: ModelDownloadStatus.failed,
+            error: 'Checksum verification failed',
+          );
+        }
+        _log('Checksum verified: $actual');
+      }
 
       // ✅ FIX: Mark as extracting and emit event
       _extractingTasks[modelId] = true;
@@ -505,45 +539,36 @@ class DownloadManager {
     }
 
     try {
-      if (fileName.endsWith('.tar.bz2') || fileName.endsWith('.tbz2')) {
-        _log('Extracting tar.bz2 archive...');
+      final String? extension =
+          fileName.endsWith('.tar.bz2') || fileName.endsWith('.tbz2')
+          ? 'tar.bz2'
+          : fileName.endsWith('.tar.gz') || fileName.endsWith('.tgz')
+          ? 'tar.gz'
+          : fileName.endsWith('.zip')
+          ? 'zip'
+          : null;
+
+      if (extension != null) {
+        _log('Extracting $extension archive (background isolate)...');
 
         if (isCancelled()) throw Exception('Cancelled');
 
-        final bytes = await file.readAsBytes();
-        _log('Read ${bytes.length} bytes, decompressing bz2...');
+        // Decode + write inside an isolate so a large model archive does not
+        // block the UI thread.
+        final summary = await compute(_extractArchiveToDisk, {
+          'path': filePath,
+          'extension': extension,
+          'destDir': destDir,
+        });
+
+        final written = summary['written'] as int;
+        final skipped = summary['skipped'] as List<String>;
+        for (final name in skipped.take(3)) {
+          _log('  Skipped unsafe archive entry: $name');
+        }
+        _log('Extraction complete: $written files');
 
         if (isCancelled()) throw Exception('Cancelled');
-
-        final decompressed = BZip2Decoder().decodeBytes(bytes);
-        _log('Decompressed to ${decompressed.length} bytes');
-
-        if (isCancelled()) throw Exception('Cancelled');
-
-        final archive = TarDecoder().decodeBytes(decompressed);
-        await _extractArchive(archive, destDir, isCancelled: isCancelled);
-        return destDir;
-      } else if (fileName.endsWith('.tar.gz') || fileName.endsWith('.tgz')) {
-        _log('Extracting tar.gz archive...');
-
-        if (isCancelled()) throw Exception('Cancelled');
-
-        final bytes = await file.readAsBytes();
-        final decompressed = GZipDecoder().decodeBytes(bytes);
-
-        if (isCancelled()) throw Exception('Cancelled');
-
-        final archive = TarDecoder().decodeBytes(decompressed);
-        await _extractArchive(archive, destDir, isCancelled: isCancelled);
-        return destDir;
-      } else if (fileName.endsWith('.zip')) {
-        _log('Extracting zip archive...');
-
-        if (isCancelled()) throw Exception('Cancelled');
-
-        final bytes = await file.readAsBytes();
-        final archive = ZipDecoder().decodeBytes(bytes);
-        await _extractArchive(archive, destDir, isCancelled: isCancelled);
         return destDir;
       } else if (fileName.endsWith('.onnx')) {
         _log('Copying single ONNX file...');
@@ -562,33 +587,48 @@ class DownloadManager {
     }
   }
 
-  Future<void> _extractArchive(
-    Archive archive,
-    String destDir, {
-    required bool Function() isCancelled,
-  }) async {
-    _log('Extracting ${archive.length} files...');
+  /// Decodes and extracts an archive inside a background isolate.
+  static Future<Map<String, dynamic>> _extractArchiveToDisk(
+    Map<String, dynamic> params,
+  ) async {
+    final path = params['path'] as String;
+    final extension = params['extension'] as String;
+    final destDir = params['destDir'] as String;
 
-    int fileCount = 0;
+    final bytes = await File(path).readAsBytes();
+    final Archive archive;
+    switch (extension) {
+      case 'tar.bz2':
+        archive = TarDecoder().decodeBytes(BZip2Decoder().decodeBytes(bytes));
+        break;
+      case 'tar.gz':
+        archive = TarDecoder().decodeBytes(GZipDecoder().decodeBytes(bytes));
+        break;
+      default:
+        archive = ZipDecoder().decodeBytes(bytes);
+    }
+
+    var written = 0;
+    final skipped = <String>[];
     for (final file in archive) {
-      // Check cancel every few files
-      if (fileCount % 5 == 0 && isCancelled()) {
-        throw Exception('Cancelled');
+      final safePath = safeArchiveEntryPath(destDir, file.name);
+      if (safePath == null) {
+        skipped.add(file.name);
+        continue;
       }
-      fileCount++;
 
-      final filename = file.name;
       if (file.isFile) {
-        final data = file.content as List<int>;
-        final outFile = File('$destDir/$filename');
-        await outFile.create(recursive: true);
+        final data = file.content as List<int>?;
+        if (data == null) continue;
+        final outFile = File(safePath);
+        await outFile.parent.create(recursive: true);
         await outFile.writeAsBytes(data);
-        _log('  Extracted: $filename');
+        written++;
       } else {
-        await Directory('$destDir/$filename').create(recursive: true);
+        await Directory(safePath).create(recursive: true);
       }
     }
-    _log('Extraction complete');
+    return {'written': written, 'skipped': skipped};
   }
 
   Future<Map<String, String>> _scanModelFiles(String dirPath) async {

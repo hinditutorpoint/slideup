@@ -182,7 +182,7 @@ class _PdfMetaScreenState extends ConsumerState<PdfMetaScreen>
                   width: 70,
                   height: 95,
                   fit: BoxFit.cover,
-                  placeholder: (_, __) => Container(
+                  placeholder: (_, _) => Container(
                     width: 70,
                     height: 95,
                     color: colorScheme.surfaceContainerHighest,
@@ -190,7 +190,7 @@ class _PdfMetaScreenState extends ConsumerState<PdfMetaScreen>
                       child: CircularProgressIndicator(strokeWidth: 2),
                     ),
                   ),
-                  errorWidget: (_, __, ___) => Container(
+                  errorWidget: (_, _, _) => Container(
                     width: 70,
                     height: 95,
                     color: colorScheme.surfaceContainerHighest,

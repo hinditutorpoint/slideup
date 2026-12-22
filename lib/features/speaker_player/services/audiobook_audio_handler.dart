@@ -2,9 +2,19 @@ import 'dart:async';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../../services/audio_service.dart';
+
 /// Audio handler that forwards commands to the actual player
-/// Does NOT have its own AudioPlayer - just manages notification/controls
-class AudiobookAudioHandler extends BaseAudioHandler with SeekHandler {
+/// Does NOT have its own AudioPlayer - just manages notification/controls.
+///
+/// It writes its state into the single [AudioPlayerHandler] created at app
+/// startup: `AudioService.init` must only be called once per process.
+class AudiobookAudioHandler extends BaseAudioHandler
+    with SeekHandler
+    implements AudiobookCommandTarget {
+  /// The real handler registered with audio_service at app startup.
+  final AudioPlayerHandler host;
+
   // Callbacks to controller (the actual player)
   final Future<void> Function()? onPlay;
   final Future<void> Function()? onPause;
@@ -12,14 +22,17 @@ class AudiobookAudioHandler extends BaseAudioHandler with SeekHandler {
   final Future<void> Function()? onSkipToNext;
   final Future<void> Function()? onSkipToPrevious;
   final Future<void> Function(Duration position)? onSeek;
+  final Future<void> Function(double speed)? onSetSpeed;
 
   AudiobookAudioHandler({
+    required this.host,
     this.onPlay,
     this.onPause,
     this.onStop,
     this.onSkipToNext,
     this.onSkipToPrevious,
     this.onSeek,
+    this.onSetSpeed,
   }) {
     // Initialize with idle state
     _setState(AudioProcessingState.idle, playing: false);
@@ -38,8 +51,8 @@ class AudiobookAudioHandler extends BaseAudioHandler with SeekHandler {
     Duration bufferedPosition = Duration.zero,
     double speed = 1.0,
   }) {
-    playbackState.add(
-      playbackState.value.copyWith(
+    host.playbackState.add(
+      host.playbackState.value.copyWith(
         controls: [
           MediaControl.skipToPrevious,
           if (playing) MediaControl.pause else MediaControl.play,
@@ -88,16 +101,20 @@ class AudiobookAudioHandler extends BaseAudioHandler with SeekHandler {
     Duration? bufferedPosition,
     Duration? duration,
   }) {
-    playbackState.add(
-      playbackState.value.copyWith(
+    host.playbackState.add(
+      host.playbackState.value.copyWith(
         updatePosition: position,
         bufferedPosition: bufferedPosition ?? position,
       ),
     );
 
-    // Update duration in media item if provided
-    if (duration != null && mediaItem.value != null) {
-      mediaItem.add(mediaItem.value!.copyWith(duration: duration));
+    // Update duration in media item only when it actually changed,
+    // otherwise every position tick rebuilds the notification item.
+    final currentItem = host.mediaItem.value;
+    if (duration != null &&
+        currentItem != null &&
+        currentItem.duration != duration) {
+      host.mediaItem.add(currentItem.copyWith(duration: duration));
     }
   }
 
@@ -113,7 +130,7 @@ class AudiobookAudioHandler extends BaseAudioHandler with SeekHandler {
     Duration? duration,
     Uri? artUri,
   }) async {
-    mediaItem.add(
+    host.mediaItem.add(
       MediaItem(
         id: 'audiobook_${DateTime.now().millisecondsSinceEpoch}',
         album: album ?? 'Audiobook',
@@ -121,6 +138,17 @@ class AudiobookAudioHandler extends BaseAudioHandler with SeekHandler {
         artist: artist,
         duration: duration,
         artUri: artUri,
+      ),
+    );
+  }
+
+  /// Clears the audiobook notification from the shared audio service.
+  void clearNotification() {
+    host.mediaItem.add(null);
+    host.playbackState.add(
+      host.playbackState.value.copyWith(
+        processingState: AudioProcessingState.idle,
+        playing: false,
       ),
     );
   }
@@ -164,6 +192,24 @@ class AudiobookAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> seek(Duration position) async {
     debugPrint('[AudioHandler] Seek to: $position');
     await onSeek?.call(position);
+  }
+
+  @override
+  Future<void> setSpeed(double speed) async {
+    debugPrint('[AudioHandler] Speed: $speed');
+    await onSetSpeed?.call(speed);
+  }
+
+  @override
+  Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode) async {
+    // Audiobook sessions have no repeat mode. Swallow the command instead of
+    // letting it fall through to the paused music player.
+  }
+
+  @override
+  Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
+    // Audiobook sessions have no shuffle mode. Swallow the command instead of
+    // letting it fall through to the paused music player.
   }
 
   // ═══════════════════════════════════════════════════════════════════════════

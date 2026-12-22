@@ -161,13 +161,13 @@ class _UpNextButtonWidgetState extends ConsumerState<UpNextButtonWidget> {
         return Image.network(
           path,
           fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => _buildPlaceholder(),
+          errorBuilder: (_, _, _) => _buildPlaceholder(),
         );
       }
       return HlvImage(
         filePath: path,
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _buildPlaceholder(),
+        errorBuilder: (_, _, _) => _buildPlaceholder(),
       );
     }
     return _buildPlaceholder();

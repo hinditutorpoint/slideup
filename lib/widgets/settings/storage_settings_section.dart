@@ -123,7 +123,7 @@ class _StorageSettingsSectionState extends ConsumerState<StorageSettingsSection>
             );
           },
         ),
-        const Divider(height: 24),
+        const Divider(height: 12),
         const SettingsSectionHeader(
           title: 'BACKUP & MAINTENANCE',
           icon: Icons.settings_backup_restore_outlined,

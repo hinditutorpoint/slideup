@@ -475,7 +475,7 @@ class _PdfThumbnailPanelState extends ConsumerState<PdfThumbnailPanel> {
                       fit: BoxFit.cover,
                       width: double.infinity,
                       height: double.infinity,
-                      errorBuilder: (_, __, ___) => _buildPlaceholder(pageNum),
+                      errorBuilder: (_, _, _) => _buildPlaceholder(pageNum),
                     )
                   : _buildPlaceholder(pageNum),
             ),
@@ -602,7 +602,7 @@ class _PdfThumbnailPanelState extends ConsumerState<PdfThumbnailPanel> {
                   child: Image.file(
                     File(extractedPage.filePath),
                     fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => Center(
+                    errorBuilder: (_, _, _) => Center(
                       child: Text(
                         '$pageNum',
                         style: const TextStyle(fontWeight: FontWeight.bold),

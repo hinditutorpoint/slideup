@@ -39,7 +39,7 @@ class DownloadedModel extends HiveObject {
   String? errorMessage;
   final int version;
   final String? checksum;
-  final Map<String, String>? modelFiles;
+  Map<String, String>? modelFiles;
 
   bool isActive;
   final bool isLocal;

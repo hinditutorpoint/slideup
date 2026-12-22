@@ -9,6 +9,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/utils/safe_async.dart';
+import '../../../providers/audio_handler_provider.dart';
 import '../models/epub_book.dart';
 import '../models/epub_chapter.dart';
 import '../models/reading_progress.dart';
@@ -199,6 +200,7 @@ class _EnhancedEpubReaderState extends ConsumerState<EnhancedEpubReader>
       _audiobookController = EpubAudiobookController(
         book: book,
         bookId: book.id,
+        audioHandler: ref.read(audioHandlerProvider),
         modelService: ref.read(modelDownloadServiceProvider),
         getChapterText: (chapterIndex) async {
           try {
@@ -3004,7 +3006,7 @@ class _ImageViewerDialog extends StatelessWidget {
                   ? Image.file(
                       File(image.localPath!),
                       fit: BoxFit.contain,
-                      errorBuilder: (_, __, ___) => const Center(
+                      errorBuilder: (_, _, _) => const Center(
                         child: Icon(Icons.broken_image, color: Colors.white54),
                       ),
                     )

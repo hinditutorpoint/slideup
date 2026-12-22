@@ -265,7 +265,7 @@ class _ImagePickerSheetState extends ConsumerState<ImagePickerSheet> {
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 12),
         itemCount: ImageCategory.values.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 6),
+        separatorBuilder: (_, _) => const SizedBox(width: 6),
         itemBuilder: (context, index) {
           final category = ImageCategory.values[index];
           final isSelected = state.selectedCategory == category;
@@ -529,15 +529,15 @@ class _ImagePickerSheetState extends ConsumerState<ImagePickerSheet> {
       return Image.file(
         File(image.localPath!),
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _buildPlaceholder(),
+        errorBuilder: (_, _, _) => _buildPlaceholder(),
       );
     }
 
     return CachedNetworkImage(
       imageUrl: image.thumbnailUrl,
       fit: BoxFit.cover,
-      placeholder: (_, __) => _buildPlaceholder(),
-      errorWidget: (_, __, ___) => _buildPlaceholder(),
+      placeholder: (_, _) => _buildPlaceholder(),
+      errorWidget: (_, _, _) => _buildPlaceholder(),
     );
   }
 
@@ -751,7 +751,7 @@ class _ImagePickerSheetState extends ConsumerState<ImagePickerSheet> {
               child: CachedNetworkImage(
                 imageUrl: image.previewUrl,
                 fit: BoxFit.contain,
-                placeholder: (_, __) => Container(
+                placeholder: (_, _) => Container(
                   width: 300,
                   height: 300,
                   color: Colors.grey[900],

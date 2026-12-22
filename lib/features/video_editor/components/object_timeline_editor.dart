@@ -1303,7 +1303,7 @@ class _ObjectTimelineEditorState extends ConsumerState<ObjectTimelineEditor> {
                         item.thumbnail!,
                         fit: BoxFit.cover,
                         gaplessPlayback: true,
-                        errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
                       ),
                     ),
                   ),
@@ -1497,7 +1497,7 @@ class _ObjectTimelineEditorState extends ConsumerState<ObjectTimelineEditor> {
                     clip.thumbnail!,
                     fit: BoxFit.cover,
                     gaplessPlayback: true,
-                    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
                   ),
                 );
               }),
@@ -1531,7 +1531,7 @@ class _ObjectTimelineEditorState extends ConsumerState<ObjectTimelineEditor> {
                     thumb,
                     fit: BoxFit.cover,
                     gaplessPlayback: true,
-                    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
                   ),
                 );
               }),

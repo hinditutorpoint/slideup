@@ -522,7 +522,7 @@ class _EnhancedPdfReaderState extends State<EnhancedPdfReader>
           });
         }
       },
-      failure: (_, __) {},
+      failure: (_, _) {},
     );
   }
 
@@ -1030,7 +1030,7 @@ class _EnhancedPdfReaderState extends State<EnhancedPdfReader>
     );
     result.when(
       success: (_) => _showSnack('Bookmark added'),
-      failure: (_, __) => _showSnack('Failed'),
+      failure: (_, _) => _showSnack('Failed'),
     );
   }
 
@@ -1057,7 +1057,7 @@ class _EnhancedPdfReaderState extends State<EnhancedPdfReader>
           ),
         );
       },
-      failure: (_, __) => _showSnack('Failed to load'),
+      failure: (_, _) => _showSnack('Failed to load'),
     );
   }
 
@@ -1094,7 +1094,7 @@ class _EnhancedPdfReaderState extends State<EnhancedPdfReader>
     );
     result.when(
       success: (i) => _showSnack('Saved'),
-      failure: (_, __) => _showSnack('Failed'),
+      failure: (_, _) => _showSnack('Failed'),
     );
   }
 
@@ -1227,7 +1227,7 @@ class _EnhancedPdfReaderState extends State<EnhancedPdfReader>
     return IgnorePointer(
       child: AnimatedBuilder(
         animation: _pageTransitionAnim,
-        builder: (_, __) {
+        builder: (_, _) {
           final p = _pageTransitionAnim.value;
           return switch (_activeTransitionType) {
             PageTransitionType.curl => CustomPaint(
@@ -2027,7 +2027,7 @@ class _PageThumbState extends State<_PageThumb> {
           _encodedBytes = d;
           _loading = false;
         }),
-        failure: (_, __) => setState(() => _loading = false),
+        failure: (_, _) => setState(() => _loading = false),
       );
       return;
     }
@@ -2042,7 +2042,7 @@ class _PageThumbState extends State<_PageThumb> {
       if (!mounted) return;
 
       RgbaThumb? thumb;
-      r.when(success: (t) => thumb = t, failure: (_, __) => thumb = null);
+      r.when(success: (t) => thumb = t, failure: (_, _) => thumb = null);
 
       if (thumb == null) {
         setState(() => _loading = false);
@@ -2061,7 +2061,7 @@ class _PageThumbState extends State<_PageThumb> {
           _uiImage = img;
           _loading = false;
         }),
-        failure: (_, __) => setState(() => _loading = false),
+        failure: (_, _) => setState(() => _loading = false),
       );
       return;
     }

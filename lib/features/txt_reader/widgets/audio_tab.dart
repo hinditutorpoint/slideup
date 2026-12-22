@@ -118,7 +118,7 @@ class _AudioTabState extends ConsumerState<AudioTab>
                           fontSize: 12,
                         ),
                       ),
-                      error: (_, __) => Text(
+                      error: (_, _) => Text(
                         'Error loading stats',
                         style: TextStyle(
                           color: Colors.red.withValues(alpha: 0.7),

@@ -554,7 +554,7 @@ class _TextProperties extends ConsumerWidget {
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: ReelTextPreset.all.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 5),
+            separatorBuilder: (_, _) => const SizedBox(width: 5),
             itemBuilder: (_, i) {
               final p = ReelTextPreset.all[i];
               return GestureDetector(

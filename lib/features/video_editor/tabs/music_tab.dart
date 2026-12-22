@@ -581,8 +581,8 @@ class _MusicTabState extends State<MusicTab>
                   width: size,
                   height: size,
                   fit: BoxFit.cover,
-                  placeholder: (_, __) => _albumPlaceholder(size),
-                  errorWidget: (_, __, ___) => _albumPlaceholder(size),
+                  placeholder: (_, _) => _albumPlaceholder(size),
+                  errorWidget: (_, _, _) => _albumPlaceholder(size),
                 )
               : _albumPlaceholder(size),
         ),

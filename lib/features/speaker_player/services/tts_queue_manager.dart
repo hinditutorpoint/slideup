@@ -152,10 +152,12 @@ class TtsQueueManager {
   bool _isDisposed = false;
   bool _isPaused = false;
 
-  // Stream controllers
-  final _taskStatusController = StreamController<TtsTask>.broadcast();
-  final _queueStatusController = StreamController<QueueStatus>.broadcast();
-  final _notificationController =
+  // Stream controllers (recreated by reset() after dispose closes them)
+  StreamController<TtsTask> _taskStatusController =
+      StreamController<TtsTask>.broadcast();
+  StreamController<QueueStatus> _queueStatusController =
+      StreamController<QueueStatus>.broadcast();
+  StreamController<TtsQueueNotification> _notificationController =
       StreamController<TtsQueueNotification>.broadcast();
 
   // Streams
@@ -527,5 +529,17 @@ class TtsQueueManager {
     _queue.clear();
     _currentTask = null;
     _isProcessing = false;
+
+    // Recreate stream controllers if dispose() closed them.
+    if (_taskStatusController.isClosed) {
+      _taskStatusController = StreamController<TtsTask>.broadcast();
+    }
+    if (_queueStatusController.isClosed) {
+      _queueStatusController = StreamController<QueueStatus>.broadcast();
+    }
+    if (_notificationController.isClosed) {
+      _notificationController =
+          StreamController<TtsQueueNotification>.broadcast();
+    }
   }
 }

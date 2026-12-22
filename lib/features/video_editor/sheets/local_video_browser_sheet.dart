@@ -248,7 +248,7 @@ class _LocalVideoBrowserSheetState
     return ListView.separated(
       padding: const EdgeInsets.all(12),
       itemCount: _entries.length,
-      separatorBuilder: (_, __) =>
+      separatorBuilder: (_, _) =>
           const Divider(height: 1, color: Colors.white10),
       itemBuilder: (context, index) {
         final doc = _entries[index];

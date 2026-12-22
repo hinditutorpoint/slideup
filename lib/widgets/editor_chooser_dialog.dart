@@ -13,11 +13,11 @@ Future<void> showEditorChooser(BuildContext context, String videoPath) async {
     barrierLabel: 'Edit Video',
     barrierColor: Colors.black.withAlpha(216),
     transitionDuration: const Duration(milliseconds: 240),
-    pageBuilder: (dialogContext, _, __) => _EditorChooserDialog(
+    pageBuilder: (dialogContext, _, _) => _EditorChooserDialog(
       onPick: (value) => Navigator.pop(dialogContext, value),
       onCancel: () => Navigator.pop(dialogContext),
     ),
-    transitionBuilder: (_, animation, __, child) {
+    transitionBuilder: (_, animation, _, child) {
       final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutBack);
       return ScaleTransition(
         scale: Tween<double>(begin: 0.86, end: 1).animate(curved),

@@ -201,14 +201,14 @@ class _AiProviderConfigCardState extends State<AiProviderConfigCard> {
     final badgeColor = (isCloud && _hasSavedKey) ? Colors.green : Colors.blueGrey;
 
     return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
       elevation: 0,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: BorderSide(color: theme.dividerColor.withValues(alpha: 0.28)),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         child: _loading
             ? const Center(
                 child: Padding(

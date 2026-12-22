@@ -73,6 +73,16 @@ class LanguageDetectionService {
   // ═══════════════════════════════════════════════════════════════════════════
 
   DetectedLanguage? _detectByUnicode(String text) {
+    // Any kana is a strong Japanese signal: Japanese text often contains a
+    // majority of kanji, which would otherwise be detected as Chinese.
+    if (RegExp(r'[\u3040-\u30FF]').hasMatch(text)) {
+      return const DetectedLanguage(
+        code: 'ja',
+        name: 'Japanese',
+        confidence: 0.95,
+      );
+    }
+
     final counts = <String, int>{};
     int totalChars = 0;
 
@@ -110,15 +120,8 @@ class LanguageDetectionService {
       );
     }
 
-    // Latin script - need pattern detection
-    if (dominantScript == 'latin') {
-      return DetectedLanguage(
-        code: 'en', // Placeholder, will be refined by pattern detection
-        name: 'Latin',
-        confidence: confidence * 0.5, // Lower confidence for Latin
-      );
-    }
-
+    // Latin script - let pattern detection decide (German, French, ...).
+    // Returning a placeholder here used to short-circuit it as English.
     return null;
   }
 

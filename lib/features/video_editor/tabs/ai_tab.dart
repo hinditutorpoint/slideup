@@ -1106,19 +1106,19 @@ class _AiTabState extends State<AiTab> with SingleTickerProviderStateMixin {
       return Image.file(
         File(image.localPath!),
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _imagePlaceholder(),
+        errorBuilder: (_, _, _) => _imagePlaceholder(),
       );
     } else if (image.bytes != null) {
       return Image.memory(
         image.bytes!,
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _imagePlaceholder(),
+        errorBuilder: (_, _, _) => _imagePlaceholder(),
       );
     } else if (image.url != null) {
       return Image.network(
         image.url!,
         fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _imagePlaceholder(),
+        errorBuilder: (_, _, _) => _imagePlaceholder(),
       );
     }
     return _imagePlaceholder();

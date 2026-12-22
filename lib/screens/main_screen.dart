@@ -1215,7 +1215,7 @@ class _MainScreenState extends ConsumerState<MainScreen>
 
         return themeAsync.when(
           loading: () => const SizedBox.shrink(),
-          error: (_, __) => const Icon(Icons.error_outline),
+          error: (_, _) => const Icon(Icons.error_outline),
           data: (themeState) {
             final colors = AppTheme.getThemeColors(themeState.themeMode);
 

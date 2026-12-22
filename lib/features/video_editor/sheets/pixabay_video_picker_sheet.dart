@@ -245,7 +245,7 @@ class _PixabayVideoPickerSheetState
                       child: CachedNetworkImage(
                         imageUrl: video.thumbnailUrl,
                         fit: BoxFit.cover,
-                        errorWidget: (_, __, ___) => Container(
+                        errorWidget: (_, _, _) => Container(
                           color: Colors.black45,
                           child: const Icon(Icons.movie,
                               size: 48, color: Colors.white54),
@@ -614,7 +614,7 @@ class _PixabayVideoPickerSheetState
                                   CachedNetworkImage(
                                     imageUrl: video.thumbnailUrl,
                                     fit: BoxFit.cover,
-                                    errorWidget: (_, __, ___) => Container(
+                                    errorWidget: (_, _, _) => Container(
                                       color: Colors.black45,
                                       child: const Icon(Icons.movie,
                                           color: Colors.white38),

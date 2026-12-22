@@ -229,11 +229,22 @@ class VideoPlayerService {
             final realSubtitle = tracks.subtitle
                 .where((t) => t.id != 'auto' && t.id != 'no')
                 .length;
-            debugPrint(
-              '📊 Tracks updated - Audio: ${tracks.audio.length} (real: $realAudio), '
-              'Video: ${tracks.video.length} (real: $realVideo), '
-              'Subtitle: ${tracks.subtitle.length} (real: $realSubtitle)',
-            );
+            final audioIds = tracks.audio.map((t) => t.id).toList();
+            final videoIds = tracks.video.map((t) => t.id).toList();
+            final subtitleIds = tracks.subtitle.map((t) => t.id).toList();
+            final allIds = [...audioIds, ...videoIds, ...subtitleIds];
+            final onlyPlaceholders = allIds.isNotEmpty &&
+                allIds.every((id) => id == 'auto' || id == 'no');
+            // Placeholder-only track lists are emitted while the player is
+            // stopping/completed; logging them looks like lost streams.
+            if (!_state.isCompleted && !onlyPlaceholders) {
+              debugPrint(
+                '📊 Tracks updated - '
+                'Audio: $audioIds (real: $realAudio), '
+                'Video: $videoIds (real: $realVideo), '
+                'Subtitle: $subtitleIds (real: $realSubtitle)',
+              );
+            }
             _updateState(
               _state.copyWith(
                 audioTracks: tracks.audio,
@@ -848,20 +859,25 @@ class VideoPlayerService {
   }
 
   /// Waits until the player reports a real (non-zero) duration so that seeks
-  /// issued during resume are not dropped. Times out to avoid hanging.
+  /// issued during resume are not dropped. Listens to the duration stream for
+  /// an immediate wake-up (with polling as fallback) and times out so a slow
+  /// demuxer cannot delay the resume for long.
   Future<void> _waitUntilStreamReady() async {
-    if (_player == null || _isDisposed) return;
-    final deadline = DateTime.now().add(const Duration(seconds: 15));
-    while (DateTime.now().isBefore(deadline) && !_isDisposed) {
-      try {
-        final duration = _player!.state.duration;
-        if (duration > Duration.zero) return;
-      } catch (e) {
-        // state may throw while platform is initializing; keep waiting
-      }
-      await Future.delayed(const Duration(milliseconds: 250));
+    final player = _player;
+    if (player == null || _isDisposed) return;
+    if (player.state.duration > Duration.zero) return;
+
+    final ready = Completer<void>();
+    final subscription = player.stream.duration.listen((duration) {
+      if (duration > Duration.zero && !ready.isCompleted) ready.complete();
+    });
+    try {
+      await ready.future.timeout(const Duration(seconds: 6));
+    } on TimeoutException {
+      debugPrint('⚠️ Timed out waiting for stream to be ready');
+    } finally {
+      await subscription.cancel();
     }
-    debugPrint('⚠️ Timed out waiting for stream to be ready');
   }
 
   /// When "Ask to Resume Last Position" is enabled, surface an in-player

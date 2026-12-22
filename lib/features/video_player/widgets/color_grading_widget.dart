@@ -145,7 +145,7 @@ class _ColorGradingWidgetState extends ConsumerState<ColorGradingWidget>
         },
       ),
       loading: () => const Center(child: CircularProgressIndicator()),
-      error: (_, __) => const Center(
+      error: (_, _) => const Center(
         child: Text(
           'Failed to load presets',
           style: TextStyle(color: Colors.white),
@@ -410,7 +410,7 @@ class _PresetItem extends StatelessWidget {
                         child: Image.memory(
                           previewImage!,
                           fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => _buildPlaceholder(),
+                          errorBuilder: (_, _, _) => _buildPlaceholder(),
                         ),
                       )
                     : _buildPlaceholder(),

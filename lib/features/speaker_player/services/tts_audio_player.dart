@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
@@ -29,7 +30,20 @@ class TtsAudioPlayer {
 
   // ✅ FIX: Track if completion was already called for current playback
   bool _completionCalled = false;
-  String? _currentPlaybackId;
+
+  /// Pending result of [playFromFile]; completed on real playback end/stop.
+  /// `await _player.play()` is NOT used because it also completes on pause.
+  Completer<bool>? _playbackCompleter;
+
+  // Progressive (streaming) playback: WAV chunks are played back-to-back
+  // while the isolate keeps generating the rest of the utterance.
+  final Queue<Uint8List> _streamChunks = Queue<Uint8List>();
+  bool _isStreaming = false; // more chunks may still arrive
+  bool _isPumpingStream = false;
+  bool _streamPaused = false;
+  int _streamChunkIndex = 0;
+  Completer<bool>? _streamCompleter;
+  TtsRequest? _streamRequest;
 
   // ✅ FIX: Stream subscriptions for proper cleanup
   StreamSubscription? _playerStateSubscription;
@@ -127,6 +141,7 @@ class TtsAudioPlayer {
   }
 
   void _handleError(String error) {
+    _resolvePlayback(false);
     _updateStatus(state: TtsPlaybackState.error, error: error);
     _currentRequest?.onError?.call(error);
   }
@@ -149,6 +164,18 @@ class TtsAudioPlayer {
       request?.onCompleted?.call();
     } catch (e) {
       debugPrint('[TtsAudioPlayer] onCompleted callback error: $e');
+    }
+
+    // Resolve the pending playFromFile future only on real completion.
+    _resolvePlayback(true);
+  }
+
+  /// Completes the pending [playFromFile] future (true = finished normally).
+  void _resolvePlayback(bool completed) {
+    final completer = _playbackCompleter;
+    _playbackCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(completed);
     }
   }
 
@@ -199,11 +226,12 @@ class TtsAudioPlayer {
 
   // ✅ FIX: Reset state for new playback
   void _prepareForNewPlayback(TtsRequest? request, String filePath) {
+    // Supersede any previous pending playback future.
+    _resolvePlayback(false);
     _completionCalled = false;
-    _currentPlaybackId = '${DateTime.now().millisecondsSinceEpoch}';
     _currentRequest = request;
 
-    debugPrint('[TtsAudioPlayer] New playback: $_currentPlaybackId');
+    debugPrint('[TtsAudioPlayer] New playback: $filePath');
   }
 
   /// Play audio from bytes
@@ -211,6 +239,9 @@ class TtsAudioPlayer {
     if (_isDisposed) return false;
 
     try {
+      // Free the previous temp file before reusing the slot.
+      await _cleanupTempFile();
+
       // Save to temp file first
       final baseDir = await getExternalStorageDirectory();
       final tempDir = baseDir ?? await getTemporaryDirectory();
@@ -270,10 +301,20 @@ class TtsAudioPlayer {
         await _player.setSpeed(request.speed);
       }
 
-      await _player.play();
+      // ✅ FIX: just_audio's play() future also completes on pause/stop, so it
+      // must not decide whether this call succeeded. Completion is delivered
+      // through _triggerCompletionOnce(); stop()/errors resolve false.
+      final completer = Completer<bool>();
+      _playbackCompleter = completer;
+      unawaited(
+        _player.play().catchError((Object error) {
+          debugPrint('[TtsAudioPlayer] Play error: $error');
+          _handleError(error.toString());
+        }),
+      );
 
       debugPrint('[TtsAudioPlayer] Playback started successfully');
-      return true;
+      return completer.future;
     } catch (e) {
       debugPrint('[TtsAudioPlayer] Play file error: $e');
       _updateStatus(state: TtsPlaybackState.error, error: e.toString());
@@ -282,11 +323,109 @@ class TtsAudioPlayer {
     }
   }
 
+  /// Starts progressive playback. WAV chunks added with [enqueueStreamChunk]
+  /// are played back-to-back. The returned future completes when
+  /// [finishStreamingPlayback] has been called and the last chunk played.
+  Future<bool> startStreamingPlayback({required TtsRequest request}) {
+    if (_isDisposed) return Future<bool>.value(false);
+    // Abort any previous stream.
+    _completeStream(false);
+    _streamChunks.clear();
+    _streamChunkIndex = 0;
+    _streamPaused = false;
+    _streamRequest = request;
+    _isStreaming = true;
+    _streamCompleter = Completer<bool>();
+    return _streamCompleter!.future;
+  }
+
+  /// Adds the next WAV chunk to progressive playback.
+  void enqueueStreamChunk(Uint8List wav) {
+    if (_streamCompleter == null) return; // no active stream
+    _streamChunks.add(wav);
+    unawaited(_pumpStreamChunks());
+  }
+
+  /// Signals that no more chunks will arrive.
+  void finishStreamingPlayback() {
+    _isStreaming = false;
+    unawaited(_pumpStreamChunks());
+  }
+
+  /// Aborts progressive playback without calling onCompleted.
+  void cancelStreamingPlayback() {
+    _isStreaming = false;
+    _completeStream(false);
+  }
+
+  Future<void> _pumpStreamChunks() async {
+    if (_isPumpingStream || _streamCompleter == null) return;
+    _isPumpingStream = true;
+    try {
+      while (_streamChunks.isNotEmpty && !_streamPaused) {
+        final wav = _streamChunks.removeFirst();
+        final base = _streamRequest;
+        if (base == null) break;
+        final chunkRequest = _chunkRequest(base, _streamChunkIndex++);
+        final finished = await playFromBytes(wav, request: chunkRequest);
+        if (!finished) {
+          _completeStream(false);
+          return;
+        }
+      }
+    } finally {
+      _isPumpingStream = false;
+    }
+    if (!_isStreaming && _streamChunks.isEmpty) {
+      _completeStream(true);
+    }
+  }
+
+  TtsRequest _chunkRequest(TtsRequest base, int index) {
+    return TtsRequest(
+      id: '${base.id}_chunk_$index',
+      text: base.text,
+      modelPath: base.modelPath,
+      speed: base.speed,
+      pitch: base.pitch,
+      speakerId: base.speakerId,
+      showUi: false,
+      onStateChanged: base.onStateChanged,
+      onError: base.onError,
+      // Completion is reported once for the whole utterance by
+      // _completeStream(); a per-chunk completion would make audiobooks
+      // advance a page in the middle of a page.
+    );
+  }
+
+  void _completeStream(bool success) {
+    final completer = _streamCompleter;
+    _streamCompleter = null;
+    _streamChunks.clear();
+    _isStreaming = false;
+    final request = _streamRequest;
+    _streamRequest = null;
+    if (success) {
+      try {
+        request?.onCompleted?.call();
+      } catch (e) {
+        debugPrint('[TtsAudioPlayer] onCompleted callback error: $e');
+      }
+    }
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(success);
+    }
+  }
+
   /// Play (resume)
   Future<void> play() async {
     if (_isDisposed) return;
 
     try {
+      if (_streamPaused) {
+        _streamPaused = false;
+        unawaited(_pumpStreamChunks());
+      }
       await _player.play();
     } catch (e) {
       debugPrint('[TtsAudioPlayer] Play error: $e');
@@ -298,6 +437,7 @@ class TtsAudioPlayer {
     if (_isDisposed) return;
 
     try {
+      _streamPaused = true;
       await _player.pause();
     } catch (e) {
       debugPrint('[TtsAudioPlayer] Pause error: $e');
@@ -325,11 +465,13 @@ class TtsAudioPlayer {
       // Mark completion as called to prevent callbacks
       _completionCalled = true;
 
+      _resolvePlayback(false);
+      _completeStream(false);
+
       _player.stop();
 
       _currentStatus = const TtsStatus(state: TtsPlaybackState.idle);
       _currentRequest = null;
-      _currentPlaybackId = null;
 
       if (!_statusController.isClosed) {
         _statusController.add(_currentStatus);
@@ -348,6 +490,9 @@ class TtsAudioPlayer {
 
       // Mark as completed to prevent spurious callbacks
       _completionCalled = true;
+
+      _resolvePlayback(false);
+      _completeStream(false);
 
       await _player.stop();
 
@@ -427,6 +572,12 @@ class TtsAudioPlayer {
 
     try {
       debugPrint('[TtsAudioPlayer] Disposing...');
+
+      // Stop (and clean the temp file) before flipping the disposed flag;
+      // stop() returns early once _isDisposed is true and would leak the
+      // temp WAV.
+      cancelStreamingPlayback();
+      await stop();
       _isDisposed = true;
 
       // Cancel subscriptions
@@ -434,7 +585,6 @@ class TtsAudioPlayer {
       await _positionSubscription?.cancel();
       await _durationSubscription?.cancel();
 
-      await stop();
       await _player.dispose();
 
       if (!_statusController.isClosed) {

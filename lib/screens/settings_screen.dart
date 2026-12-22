@@ -38,7 +38,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             tabAlignment: TabAlignment.start,
             labelStyle: tabStyle,
             indicatorSize: TabBarIndicatorSize.label,
-            labelPadding: const EdgeInsets.symmetric(horizontal: 14),
+            labelPadding: const EdgeInsets.symmetric(horizontal: 10),
             dividerColor: Colors.transparent,
             tabs: const [
               Tab(text: 'Security', icon: Icon(Icons.lock_outline, size: 16)),

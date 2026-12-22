@@ -898,7 +898,7 @@ class _FileThumb extends StatelessWidget {
         width: double.infinity,
         height: double.infinity,
         gaplessPlayback: true,
-        errorBuilder: (_, __, ___) => Icon(info.icon, color: info.color),
+        errorBuilder: (_, _, _) => Icon(info.icon, color: info.color),
       );
     } else if (isVideo) {
       content = _VideoThumb(file: file, info: info);
@@ -996,7 +996,7 @@ class _VideoThumbState extends State<_VideoThumb> {
               fit: BoxFit.cover,
               width: double.infinity,
               height: double.infinity,
-              errorBuilder: (_, __, ___) =>
+              errorBuilder: (_, _, _) =>
                   Icon(widget.info.icon, color: widget.info.color),
             );
           }

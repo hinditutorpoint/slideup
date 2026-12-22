@@ -9,6 +9,12 @@ class TtsOverlayManager {
   static void show(BuildContext context, {String? text, String? modelName}) {
     hide();
 
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) {
+      debugPrint('[TtsOverlayManager] No Overlay available, skipping show');
+      return;
+    }
+
     _playerKey = GlobalKey<FloatingAudioPlayerState>();
 
     _overlayEntry = OverlayEntry(
@@ -36,7 +42,11 @@ class TtsOverlayManager {
   }
 
   static void hide() {
-    _overlayEntry?.remove();
+    try {
+      _overlayEntry?.remove();
+    } catch (e) {
+      debugPrint('[TtsOverlayManager] Hide error: $e');
+    }
     _overlayEntry = null;
     _playerKey = null;
   }

@@ -406,6 +406,12 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
     final upNextLeadSeconds = ref.watch(
       settingsProvider.select((s) => s.upNextLeadSeconds),
     );
+    final showNetworkClock = ref.watch(
+      settingsProvider.select((s) => s.showNetworkClock),
+    );
+    final showNetworkDataUsage = ref.watch(
+      settingsProvider.select((s) => s.showNetworkDataUsage),
+    );
     final upNextProgress = ref.watch(
       videoPlayerProvider.select(
         (s) => _upNextProgressFor(
@@ -486,8 +492,13 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
             if (isReady &&
                 !playerState.isLocked &&
                 !pipState.isNativeActive &&
-                playerState.currentUrl.startsWith('http'))
-              NetworkClockOverlayWidget(visible: !playerState.showControls),
+                playerState.currentUrl.startsWith('http') &&
+                (showNetworkClock || showNetworkDataUsage))
+              NetworkClockOverlayWidget(
+                visible: !playerState.showControls,
+                showClock: showNetworkClock,
+                showDataUsage: showNetworkDataUsage,
+              ),
 
             // Layer 6: Controls overlay
             // Always mounted (not tied to showControls) so the scene-capture

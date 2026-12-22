@@ -8,6 +8,23 @@ import '../models/audio_data.dart';
 import '../navigation_service.dart';
 import '../providers/media_provider.dart';
 
+/// Commands the shared [AudioPlayerHandler] forwards to an attached
+/// audiobook session.
+///
+/// Declared in the services layer so it does not need to import the
+/// speaker-player feature module; the audiobook handler implements it.
+abstract interface class AudiobookCommandTarget {
+  Future<void> play();
+  Future<void> pause();
+  Future<void> stop();
+  Future<void> seek(Duration position);
+  Future<void> skipToNext();
+  Future<void> skipToPrevious();
+  Future<void> setSpeed(double speed);
+  Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode);
+  Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode);
+}
+
 class AudioPlayerHandler extends BaseAudioHandler
     with QueueHandler, SeekHandler {
   final AudioPlayer _player = AudioPlayer();
@@ -17,6 +34,24 @@ class AudioPlayerHandler extends BaseAudioHandler
   String? _lastRecordedItemId;
   DateTime? _lastRecordedAt;
 
+  /// When set, media notification commands are routed to the audiobook
+  /// controller instead of the normal audio player.
+  AudiobookCommandTarget? _audiobook;
+
+  bool get hasAudiobook => _audiobook != null;
+
+  void attachAudiobook(AudiobookCommandTarget handler) {
+    _audiobook = handler;
+    // Pause the music player so two audio streams never overlap.
+    unawaited(_player.pause());
+    debugPrint('[AudioPlayerHandler] Audiobook attached');
+  }
+
+  void detachAudiobook() {
+    _audiobook = null;
+    debugPrint('[AudioPlayerHandler] Audiobook detached');
+  }
+
   AudioPlayerHandler() {
     _init();
   }
@@ -25,28 +60,38 @@ class AudioPlayerHandler extends BaseAudioHandler
     if (_initialized) return;
     _initialized = true;
 
+    // These subscriptions intentionally live for the whole app process: the
+    // handler is created once at startup and never disposed, so there is
+    // nothing to cancel them from.
     _player.playbackEventStream.listen((event) {
+      if (_audiobook != null) return;
       playbackState.add(_transformEvent(event));
     });
 
     _player.loopModeStream.listen((_) {
+      if (_audiobook != null) return;
       playbackState.add(_transformEvent(_player.playbackEvent));
     });
 
     _player.shuffleModeEnabledStream.listen((_) {
+      if (_audiobook != null) return;
       playbackState.add(_transformEvent(_player.playbackEvent));
     });
 
     _player.sequenceStateStream.listen((sequenceState) {
+      if (_audiobook != null) return;
       //if (sequenceState == null) return;
 
       final currentItem = sequenceState.currentSource?.tag as MediaItem?;
       if (currentItem != null) {
         mediaItem.add(currentItem);
-        _enrichMediaItemIfNeeded(currentItem);
       }
 
-      final queueItems = sequenceState.effectiveSequence
+      // Publish the queue in the player's original sequence order so that
+      // queue indices line up with `currentIndex`, `seek(index:)`,
+      // `skipToQueueItem` and queue edits - `effectiveSequence` is shuffled
+      // order and made all of those point at the wrong track.
+      final queueItems = sequenceState.sequence
           .map((source) => source.tag as MediaItem)
           .toList();
 
@@ -54,6 +99,7 @@ class AudioPlayerHandler extends BaseAudioHandler
     });
 
     _player.processingStateStream.listen((state) {
+      if (_audiobook != null) return;
       if (state == ProcessingState.completed &&
           playbackState.value.repeatMode == AudioServiceRepeatMode.none) {
         _recordCurrentPlayback();
@@ -71,8 +117,11 @@ class AudioPlayerHandler extends BaseAudioHandler
       final navigator = rootNavigatorKey.currentState;
       if (navigator == null) return;
 
-      final context = navigator.overlay?.context;
-      final route = context != null ? ModalRoute.of(context) : null;
+      // navigator.context sits below the ModalScope, so ModalRoute.of()
+      // resolves the actually-visible route. (The Overlay context above it
+      // returns null, which made this guard never match and pushed the
+      // audio player screen on every notification tap.)
+      final route = ModalRoute.of(navigator.context);
 
       if (route?.settings.name == '/audio-player') return;
 
@@ -102,10 +151,10 @@ class AudioPlayerHandler extends BaseAudioHandler
         ProcessingState.buffering: AudioProcessingState.buffering,
         ProcessingState.ready: AudioProcessingState.ready,
         ProcessingState.completed: AudioProcessingState.completed,
-      }[_player.processingState] ?? AudioProcessingState.idle,
+      }[event.processingState] ?? AudioProcessingState.idle,
       playing: _player.playing,
-      updatePosition: _player.position,
-      bufferedPosition: _player.bufferedPosition,
+      updatePosition: event.updatePosition,
+      bufferedPosition: event.bufferedPosition,
       speed: _player.speed,
       queueIndex: event.currentIndex,
       repeatMode: const {
@@ -169,9 +218,16 @@ class AudioPlayerHandler extends BaseAudioHandler
 
       queue.add(mediaItems);
 
-      await _player.setAudioSources(audioSources, initialIndex: initialIndex);
+      // preload: false avoids blocking on slow removable SD cards before play().
+      await _player.setAudioSources(
+        audioSources,
+        initialIndex: initialIndex,
+        preload: false,
+      );
     } catch (e) {
       debugPrint('Error loading playlist: $e');
+      // Let callers surface a message instead of failing silently.
+      rethrow;
     }
   }
 
@@ -202,11 +258,19 @@ class AudioPlayerHandler extends BaseAudioHandler
   }
 
   AudioSource _createAudioSource(MediaFile file) {
-    final uri = file.path.startsWith('http')
-        ? Uri.parse(file.path)
-        : Uri.file(file.path);
+    final tag = _createMediaItem(file);
+    if (!file.path.startsWith('http')) {
+      return AudioSource.uri(Uri.file(file.path), tag: tag);
+    }
 
-    return AudioSource.uri(uri, tag: _createMediaItem(file));
+    final headers = file.httpHeaders;
+    return AudioSource.uri(
+      Uri.parse(file.path),
+      // just_audio forwards these to the platform HTTP data source; null
+      // keeps the plain unauthenticated request.
+      headers: headers == null || headers.isEmpty ? null : headers,
+      tag: tag,
+    );
   }
 
   Future<void> _enrichMediaItemIfNeeded(MediaItem item) async {
@@ -219,8 +283,19 @@ class AudioPlayerHandler extends BaseAudioHandler
     if (path == null || path.isEmpty) return;
     _enrichedIds.add(item.id);
 
+    debugPrint('⏱️ [enrich] probing metadata for ${item.title}');
+    final stopwatch = Stopwatch()..start();
     final data = await AudioData.load(path);
-    if (data == null) return;
+    debugPrint('⏱️ [enrich] ffprobe ${stopwatch.elapsedMilliseconds}ms');
+    if (data == null) {
+      // Allow a retry if the probe failed.
+      _enrichedIds.remove(item.id);
+      return;
+    }
+
+    // The track may have changed while ffprobe was running - never push
+    // metadata for a track that is no longer current.
+    if (mediaItem.value?.id != item.id) return;
 
     final updated = item.copyWith(
       title: data.title ?? item.title,
@@ -248,21 +323,20 @@ class AudioPlayerHandler extends BaseAudioHandler
       final source = _createAudioSource(file);
       final item = _createMediaItem(file);
 
-      final currentIndex = _player.currentIndex ?? 0;
-      final insertIndex = currentIndex + 1;
+      final currentIndex = _player.currentIndex;
 
-      final currentSources = List<AudioSource>.from(_player.sequence);
+      if (currentIndex == null) {
+        // Empty queue: there is nothing to interrupt, so initialize it.
+        await _player.setAudioSources([source], initialIndex: 0);
+      } else {
+        // Edit the loaded sequence in place: setAudioSources() would reload
+        // the current track and interrupt playback.
+        await _player.insertAudioSource(currentIndex + 1, source);
+      }
 
-      currentSources.insert(insertIndex, source);
-
+      final insertIndex = currentIndex == null ? 0 : currentIndex + 1;
       queue.value.insert(insertIndex, item);
       queue.add(List<MediaItem>.from(queue.value));
-
-      await _player.setAudioSources(
-        currentSources,
-        initialIndex: currentIndex,
-        initialPosition: _player.position,
-      );
     } catch (e) {
       debugPrint('Add next error: $e');
     }
@@ -273,16 +347,15 @@ class AudioPlayerHandler extends BaseAudioHandler
       final source = _createAudioSource(file);
       final item = _createMediaItem(file);
 
-      final sources = List<AudioSource>.from(_player.sequence)..add(source);
+      if (_player.sequence.isEmpty) {
+        await _player.setAudioSources([source], initialIndex: 0);
+      } else {
+        // Appending must not touch the track that is currently playing.
+        await _player.addAudioSource(source);
+      }
 
       queue.value.add(item);
       queue.add(List<MediaItem>.from(queue.value));
-
-      await _player.setAudioSources(
-        sources,
-        initialIndex: _player.currentIndex ?? 0,
-        initialPosition: _player.position,
-      );
     } catch (e) {
       debugPrint('Add queue error: $e');
     }
@@ -290,23 +363,26 @@ class AudioPlayerHandler extends BaseAudioHandler
 
   Future<void> removeFromQueue(int index) async {
     try {
-      final sources = List<AudioSource>.from(_player.sequence);
+      if (index < 0 || index >= _player.sequence.length) return;
 
-      if (index < 0 || index >= sources.length) return;
+      // Remove in place so the remaining queue keeps playing without a
+      // reload. ExoPlayer advances to the next item when the current one is
+      // removed.
+      await _player.removeAudioSourceAt(index);
 
-      final currentIndex = _player.currentIndex ?? 0;
+      // The completed-state listener may already have cleared the queue when
+      // the last item was removed.
+      if (index < queue.value.length) {
+        queue.value.removeAt(index);
+        queue.add(List<MediaItem>.from(queue.value));
+      }
 
-      sources.removeAt(index);
-      queue.value.removeAt(index);
-      queue.add(List<MediaItem>.from(queue.value));
-
-      final newIndex = index < currentIndex ? currentIndex - 1 : currentIndex;
-
-      await _player.setAudioSources(
-        sources,
-        initialIndex: newIndex.clamp(0, sources.length - 1),
-        initialPosition: _player.position,
-      );
+      if (_player.sequence.isEmpty) {
+        // Keep the previous behavior for the last item: stop instead of
+        // leaving a completed player with a stale notification.
+        await _player.stop();
+        mediaItem.add(null);
+      }
     } catch (e) {
       debugPrint('Remove queue error: $e');
     }
@@ -314,26 +390,85 @@ class AudioPlayerHandler extends BaseAudioHandler
 
   // ================= CONTROLS =================
 
+  static const Duration _seekStep = Duration(seconds: 10);
+
+  Future<void> _seekBy(Duration delta) async {
+    var target = _player.position + delta;
+    if (target < Duration.zero) target = Duration.zero;
+    final duration = _player.duration;
+    if (duration != null && target > duration) target = duration;
+    await _player.seek(target);
+  }
+
   @override
-  Future<void> play() => _player.play();
+  Future<void> seekForward(bool begin) async {
+    if (begin && _audiobook == null) await _seekBy(_seekStep);
+  }
+
+  @override
+  Future<void> seekBackward(bool begin) async {
+    if (begin && _audiobook == null) await _seekBy(-_seekStep);
+  }
+
+  @override
+  Future<void> fastForward() async {
+    if (_audiobook == null) await _seekBy(_seekStep * 3);
+  }
+
+  @override
+  Future<void> rewind() async {
+    if (_audiobook == null) await _seekBy(-_seekStep * 3);
+  }
+
+  @override
+  Future<void> play() async {
+    final audiobook = _audiobook;
+    if (audiobook != null) return audiobook.play();
+    // Do NOT call AudioSession.instance.configure() here: just_audio already
+    // manages the music audio session, and calling configure() manually in
+    // play() hangs on Android (audio_session 0.2.3 + just_audio 0.10.5).
+    final playFuture = _player.play();
+    // Defer metadata probing until after playback has been initiated so it
+    // never races with ExoPlayer opening the same file on a slow SD card.
+    final current = mediaItem.value;
+    if (current != null) {
+      unawaited(
+        Future<void>.delayed(
+          const Duration(milliseconds: 1500),
+          () => _enrichMediaItemIfNeeded(current),
+        ),
+      );
+    }
+    return playFuture;
+  }
 
   @override
   Future<void> pause() {
+    final audiobook = _audiobook;
+    if (audiobook != null) return audiobook.pause();
     _recordCurrentPlayback();
     return _player.pause();
   }
 
   @override
-  Future<void> seek(Duration position) => _player.seek(position);
+  Future<void> seek(Duration position) {
+    final audiobook = _audiobook;
+    if (audiobook != null) return audiobook.seek(position);
+    return _player.seek(position);
+  }
 
   @override
   Future<void> skipToNext() {
+    final audiobook = _audiobook;
+    if (audiobook != null) return audiobook.skipToNext();
     _recordCurrentPlayback();
     return _player.seekToNext();
   }
 
   @override
   Future<void> skipToPrevious() {
+    final audiobook = _audiobook;
+    if (audiobook != null) return audiobook.skipToPrevious();
     _recordCurrentPlayback();
     return _player.seekToPrevious();
   }
@@ -347,9 +482,20 @@ class AudioPlayerHandler extends BaseAudioHandler
 
   @override
   Future<void> stop() async {
+    final audiobook = _audiobook;
+    if (audiobook != null) {
+      // Detach first so the audiobook's stop() cannot loop back into us.
+      _audiobook = null;
+      await audiobook.stop();
+      return;
+    }
     try {
       _recordCurrentPlayback();
       await _player.stop();
+      // stop() only halts playback: just_audio keeps the loaded sequence, so
+      // the player could later resume a queue the notification no longer
+      // showed. Clear it so handler state and player state stay in sync.
+      await _player.clearAudioSources();
       await super.stop();
       queue.add([]);
       mediaItem.add(null);
@@ -359,10 +505,18 @@ class AudioPlayerHandler extends BaseAudioHandler
   }
 
   @override
-  Future<void> setSpeed(double speed) => _player.setSpeed(speed);
+  Future<void> setSpeed(double speed) {
+    final audiobook = _audiobook;
+    if (audiobook != null) return audiobook.setSpeed(speed);
+    return _player.setSpeed(speed);
+  }
 
   @override
   Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode) async {
+    // While an audiobook owns the session, repeat belongs to it (it is a
+    // no-op there) - never change the paused music player behind its back.
+    final audiobook = _audiobook;
+    if (audiobook != null) return audiobook.setRepeatMode(repeatMode);
     switch (repeatMode) {
       case AudioServiceRepeatMode.none:
         await _player.setLoopMode(LoopMode.off);
@@ -380,6 +534,10 @@ class AudioPlayerHandler extends BaseAudioHandler
 
   @override
   Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
+    // Same routing rule as setRepeatMode: don't shuffle the music player
+    // while an audiobook is active.
+    final audiobook = _audiobook;
+    if (audiobook != null) return audiobook.setShuffleMode(shuffleMode);
     if (shuffleMode == AudioServiceShuffleMode.all ||
         shuffleMode == AudioServiceShuffleMode.group) {
       await _player.shuffle();

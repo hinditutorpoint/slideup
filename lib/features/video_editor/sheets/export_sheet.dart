@@ -339,7 +339,7 @@ class _ExportSheetState extends ConsumerState<ExportSheet> {
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: ExportPreset.defaultPresets.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
             itemBuilder: (context, index) {
               final preset = ExportPreset.defaultPresets[index];
               final isSelected = _selectedPreset.id == preset.id;
